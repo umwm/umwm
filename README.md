@@ -228,8 +228,11 @@ The [examples](examples/README.md) directory holds a gallery of idealized
 cases with constant wind: fetch-limited and duration-limited growth, the
 fetches of JONSWAP, a laboratory wave tank, lakes on Titan and Mars with
 their planetary parameters, and waves over a seamount and through a field
-of ocean eddies, whose bathymetry and currents come with the cases. Each
-case is a configuration directory:
+of ocean eddies, whose bathymetry and currents come with the cases. The
+[great-circle example](examples/README.md#great-circle-propagation)
+tracks a swell packet from the Indian Ocean toward California and compares
+its path with the analytical ray. Each case has its own configuration
+directory.
 
 ```
 ./umwm --list-cases

@@ -5,10 +5,10 @@ other parameters are constant, and most cases need no input files, and two
 real cases from the ERA5 reanalysis, which prepare their input files from
 it when they run. Each case is a directory with its `main.nml` namelist,
 whose leading comments describe the case, and the `spectrum.nml` points of
-its spectrum output; `cases.txt` lists the cases. The `seamount` and
-`eddy-field` cases bring their input files, a bathymetry and steady
-currents, in their `input/` directory, with the `make_input.py` script that
-writes them.
+its spectrum output; `cases.txt` lists the cases. The `seamount`,
+`eddy-field` and `great-circle-propagation` cases include bathymetry,
+steady currents and an initial swell, respectively, in their `input/`
+directories. Each includes a `make_input.py` script to regenerate its input.
 
 | Case | What it shows | Grid |
 | --- | --- | --- |
@@ -20,6 +20,7 @@ writes them.
 | [`mars-jezero-lake`](mars-jezero-lake/main.nml) | Waves on the ancient lake of Jezero crater, Mars, 5 m/s wind | 40 x 40 km at 1 km, 12 h |
 | [`seamount`](seamount/main.nml) | Waves over a Gaussian seamount, 20 m/s wind | 100 x 160 km at 2.5 km, 12 h |
 | [`eddy-field`](eddy-field/main.nml) | Waves through steady mesoscale eddies, 20 m/s wind | 200 x 300 km at 4 km, 15 h |
+| [`great-circle-propagation`](great-circle-propagation/main.nml) | An 18 s swell packet from the Indian Ocean toward California | 360 x 157 at 1 degree, 15 days |
 | [`era5-helene`](era5-helene/main.nml) | Hurricane Helene in the Gulf of Mexico, from ERA5, with open boundaries | 79 x 57 at 0.25 degrees, 24 h |
 | [`era5-global-1deg`](era5-global-1deg/main.nml) | The global ocean, from ERA5 | 360 x 157 at 1 degree, 24 h |
 | [`era5-global-0.25deg`](era5-global-0.25deg/main.nml) | The global ocean at the resolution of ERA5, about 22 GB of memory | 1440 x 625 at 0.25 degrees, 24 h |
@@ -256,6 +257,48 @@ its `main.nml`, from parameters at its top: the depths and the width of the
 seamount, and the number, sizes, speeds, and random seed of the eddies.
 After changing them, `python make_input.py` in the case directory writes the
 input file again.
+
+## Great-circle propagation
+
+The packet starts at 71°E, 47°S with a heading of 47.5° south of east
+(137.5° clockwise from north). Its variance is Gaussian in great-circle
+distance, with a standard deviation of 300 km and a peak significant wave
+height of 4 m. The ray turns north near 63°S, passes south of New Zealand
+and crosses the Pacific toward California.
+
+The 1° grid is periodic in longitude and spans 78°S to 78°N. The ocean
+is 4,000 m deep everywhere, with no continents, wind or currents. The
+model reads the supplied wave partition once. At launch, a single 18 s
+frequency bin and 5° direction bin hold all the variance to single precision.
+The other directions allow the swell to turn as it travels. The other
+two frequencies are diagnostic and remain empty in calm air. The tiny
+nonzero damping and breaking coefficients avoid division by zero.
+
+Run from the repository root with the compiled model, then use Python
+with NumPy, netCDF4 and Matplotlib to plot the six-hourly output.
+
+```sh
+./umwm examples/great-circle-propagation -o runs/great-circle
+python examples/great-circle-propagation/plot.py runs/great-circle
+```
+
+The plot script caches Natural Earth land outlines in the output directory
+for geographic reference. In `route.png`, each footprint shows variance
+relative to its own peak. The blue line tracks the spherical centroid
+weighted by grid cell area times significant wave height squared. The
+dashed line follows the great circle at the deep-water group speed
+`g T / (4 π)`, about 14.05 m/s. See `verification.png` for the separation
+at matching times and the decrease in peak height as the packet spreads.
+`track.csv` includes both tracks and the fraction of initial wave action
+remaining on the grid. With FFmpeg installed, append `--movie` to the plot
+command for `propagation.mp4`, which shows all 61 fields on a fixed
+logarithmic wave height scale.
+
+As a check, the energy center reaches about 62°S on day 3 and crosses
+the date line around day 6. By day 15 it is near 35°N, 119.5°W, about
+268 km from the analytical ray after 18,205 km of travel. The peak
+significant wave height falls to about 0.78 m as the packet spreads,
+while the grid retains about 99.5% of the initial wave action.
 
 ## ERA5 cases
 
