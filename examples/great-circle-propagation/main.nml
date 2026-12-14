@@ -5,7 +5,7 @@
 ! Australia and New Zealand and across the Pacific toward California.
 ! The ocean is flat and global, with no continents or currents.
 ! Only the first frequency is prognostic. See make_input.py for the
-! initial spectrum and plot.py for comparison with the great circle.
+! initial spectrum.
 &DOMAIN
   isGlobal     = .true.               ! Global (.T.) or regional (.F.)
   mm           = 360                  ! Domain size in x: 0 to 359E, periodic

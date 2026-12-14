@@ -274,26 +274,14 @@ The other directions allow the swell to turn as it travels. The other
 two frequencies are diagnostic and remain empty in calm air. The tiny
 nonzero damping and breaking coefficients avoid division by zero.
 
-Run from the repository root with the compiled model, then use Python
-with NumPy, netCDF4 and Matplotlib to plot the six-hourly output.
+Run the compiled model from the repository root. It writes gridded
+fields and point spectra every six hours.
 
 ```sh
 ./umwm examples/great-circle-propagation -o runs/great-circle
-python examples/great-circle-propagation/plot.py runs/great-circle
 ```
 
-The plot script caches Natural Earth land outlines in the output directory
-for geographic reference. In `route.png`, each footprint shows variance
-relative to its own peak. The blue line tracks the spherical centroid
-weighted by grid cell area times significant wave height squared. The
-dashed line follows the great circle at the deep-water group speed
-`g T / (4 π)`, about 14.05 m/s. See `verification.png` for the separation
-at matching times and the decrease in peak height as the packet spreads.
-`track.csv` includes both tracks and the fraction of initial wave action
-remaining on the grid. With FFmpeg installed, append `--movie` to the plot
-command for `propagation.mp4`, which shows all 61 fields on a fixed
-logarithmic wave height scale.
-
+The deep-water group speed `g T / (4 π)` is about 14.05 m/s.
 As a check, the energy center reaches about 62°S on day 3 and crosses
 the date line around day 6. By day 15 it is near 35°N, 119.5°W, about
 268 km from the analytical ray after 18,205 km of travel. The peak
