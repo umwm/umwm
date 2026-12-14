@@ -276,8 +276,8 @@ $$
 $$
 
 where $\mathbf{u}=(u,v)$ is the current in the wave boundary layer.
-Directional-space advection is refraction, nonzero for spatially varying
-depth and/or inhomogeneous currents. Frequency-space advection is nonzero
+Directional-space advection includes turning along great circles and
+refraction by depth and current gradients. Frequency-space advection is nonzero
 where a current flows across depth contours or varies along the waves; it
 neglects the change of depth in time.
 
@@ -835,10 +835,11 @@ dtg-sumt
 \right).
 $$
 
-`dtamin` is the advective CFL limit computed at initialization:
+At initialization the model first computes a CFL limit from the minimum
+cell width and the maximum group speed over all sea cells and frequencies.
 
 $$
-dtamin = 0.98\,cfl_{lim}
+\Delta t_{width} = 0.98\,cfl_{lim}
 \frac{\min(\Delta x,\Delta y)}{\max(c_g)}.
 $$
 
@@ -850,6 +851,18 @@ cfl_{lim} =
 \cos\left(\frac{\pi}{4}-\frac{\Delta\phi}{2}\right), & N_\phi \text{ divisible by } 8,\\
 \frac{1}{\sqrt{2}}, & \text{otherwise}.
 \end{cases}
+$$
+
+Propagation and great-circle turning can remove action from the same
+bin in one step. For each cell $i$, let $S_i$ be the largest sum over
+its faces of the positive outward direction projections times the face
+length, divided by cell area, over all directions. The bound on directional
+outflow per unit distance is $T_i = |\tan\vartheta_i|\max(1,1/\Delta\phi)/R$
+at latitude $\vartheta_i$, and zero on a Cartesian grid. The model uses
+
+$$
+dtamin = \min\left(\Delta t_{width},
+\frac{0.98}{\max(c_g)\max_i(S_i + T_i)}\right).
 $$
 
 For the first non-restart step, `dts` is set to zero so only the
@@ -898,8 +911,9 @@ for propagation, refraction, and the frequency shift. Each computes its
 change from $E^*$, and the changes are added to $E_s^{n+1}$. Each is
 stable and keeps the spectrum positive on its own, propagation by the
 time step limit `dtamin`, and refraction and the frequency shift by
-their substeps; their sum is not guaranteed to keep it positive where the
-outflows of several of them from one bin are large. In coupled mode
+their substeps. The combined bound covers spatial propagation by group
+velocity and great-circle turning. Additional outflows from currents,
+depth gradients, and frequency shifts can still exhaust a bin. In coupled mode
 (ESMF), refraction and the frequency shift compute their changes from
 the propagated spectrum instead.
 
@@ -979,12 +993,16 @@ lines, and a uniform and isotropic spectrum would not stay so: the
 convergence of the meridians would gain the action of the waves toward
 the pole and lose that of the waves toward the equator.
 
-The projection is that of the cell on all of its faces, also for the
-action that flows in from its neighbors. Where the grid rotation varies
-from cell to cell, as on a rotated-pole or Lambert conformal grid, the
-action that leaves a cell through a face is then not that which enters
-its neighbor, and a uniform and isotropic spectrum does not stay so. On
-lon-lat and Mercator grids, and on Cartesian grids, it does not vary.
+For each face the model averages the projections of a direction on the
+corresponding grid axis of the two cells. It multiplies this projection
+by the average group speed. Both cells then use the same normal velocity
+and upwind spectrum, so the action leaving one cell enters the other even
+where grid rotation varies. Each face has its own upwind direction. At
+an open boundary the projection comes from the active cell alone.
+
+East is undefined at the geographic poles. Grid initialization rejects
+active sea cells at either pole. Masked cells, including the outer rows
+of a longitude-latitude grid, can lie at the poles.
 
 Open boundary conditions are applied next to land and at regional domain
 edges unless boundary input is supplied. Global domains use periodic
@@ -1903,7 +1921,7 @@ The current focused tests are:
 | `test_dispersion` | Wavenumber/frequency round-trip accuracy and positive finite group speed for the capillary-gravity dispersion module. |
 | `test_spectrum` | Spectrum constructor metadata, endpoint frequencies, legacy log-space frequency equivalence, direction-grid equivalence, `dlnf`, and `dth`. |
 | `test_source_functions` | Mean-squared slope moments against the direct sum over directions, the vectorized power function against the intrinsic, and the wind input against a step-by-step evaluation. |
-| `test_advection` | Current-induced ray rotation against the ray equation and in a solid-body eddy, depth-induced ray rotation against Snell's law along a ray over a slope, the great-circle ray rotation against Clairaut's relation, a uniform isotropic spectrum that stays so on a lon-lat grid, swell packets launched east and west that follow the great circle toward the equator, on a lon-lat grid and on a rotated-pole grid, the conservation, positivity, and rotation of the spectrum by refraction in several substeps, the conservation of action and the shift of the spectrum by the frequency shift, steady shoaling against linear theory, and the steady variance of waves against a strengthening current against ray theory. |
+| `test_advection` | Current-induced ray rotation against the ray equation and in a solid-body eddy, depth-induced ray rotation against Snell's law along a ray over a slope, the great-circle ray rotation against Clairaut's relation, positivity at the combined CFL limit, a uniform isotropic spectrum that stays so on a lon-lat grid, swell packets launched east and west that follow the great circle toward the equator, on a lon-lat grid and on a rotated-pole grid with action balanced against open-boundary losses, the conservation, positivity, and rotation of the spectrum by refraction in several substeps, the conservation of action and the shift of the spectrum by the frequency shift, steady shoaling against linear theory, and the steady variance of waves against a strengthening current against ray theory. |
 | `test_domain` | One-hour integration of the idealized hurricane case by `domain_type` with gridded and spectrum output and Stokes drift, compared with the mean and maximum of output fields, ocean stress, and Stokes drift from UMWM before the domain refactor without the refraction by its spurious current gradients against land; the uniform current over the flat bottom neither refracts the waves nor shifts their frequency. |
 
 The Python package has its own test suite in `python/tests`, run with

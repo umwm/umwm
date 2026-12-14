@@ -196,8 +196,8 @@ contains
     ! Reads the configuration from the namelist file at path, and
     ! constructs the grids, forcing, and the initial wave state.
     ! If stat is present, it is set to 0 on success and to 1 if the
-    ! configuration is invalid, in which case the domain is left
-    ! uninitialized; otherwise an invalid configuration stops the program.
+    ! configuration is invalid or the grid has an active geographic pole.
+    ! Without stat either error stops the program.
     ! The input files are read from input_dir, input/ by default, and the
     ! output and restart files are written to output_dir, the current
     ! directory by default, which must exist; restart files are read from
@@ -214,7 +214,6 @@ contains
       if (present(stat)) stat = 1
       return
     end if
-    if (present(stat)) stat = 0
 
     associate(config => self % config, grid => self % grid)
 
@@ -224,7 +223,10 @@ contains
     self % spectrum = spectrum_type(config % om, config % pm, &
       real(config % fmin, rk), real(config % fmax, rk))
 
-    call grid % initialize(config)
+    call grid % initialize(config, stat)
+    if (present(stat)) then
+      if (stat /= 0) return
+    end if
     call grid % print_diagnostics()
     call grid % initialize_direction_projection(self % spectrum)
     call self % forcing % initialize(config, grid)
@@ -322,7 +324,7 @@ contains
     class(domain_type), intent(inout) :: self
 
     real, allocatable :: kd(:,:), l2(:,:), dwn(:,:)
-    real :: dlnf, cfllim, mindelx
+    real :: dlnf, cfllim, mindelx, max_cg
     integer :: i, o
 #ifdef MPI
     integer :: n, ierr
@@ -458,7 +460,13 @@ contains
     end do
 
     mindelx = min(minval(grid % dx_2d, grid % mask == 1), minval(grid % dy_2d, grid % mask == 1))
-    self % dtamin = 0.98 * cfllim * mindelx / maxval(cg0(:,is:ie))
+    ! A face can border a faster cell on a different tile. The time step
+    ! itself is reduced over the tiles in step.
+    max_cg = maxval(cg0(:,is:ie))
+#ifdef MPI
+    call mpi_allreduce(MPI_IN_PLACE, max_cg, 1, MPI_REAL, MPI_MAX, MPI_COMM_WORLD, ierr)
+#endif
+    self % dtamin = min(0.98 * cfllim * mindelx / max_cg, grid % advection_time_step(max_cg, self % dth))
 
     ! if sea ice from file, update the fice field
     if (config % seaice) forcing % fice = grid % remap_mn2i(forcing % ficef)
@@ -1084,8 +1092,8 @@ contains
       call propagation(om, pm, self % oc(i), e(:,:,i), e(:,:,ie), e(:,:,iw), e(:,:,in), &
                        e(:,:,is), cg0(:,i), cg0(:,ie), cg0(:,iw), cg0(:,in), cg0(:,is), &
                        kovcg(:,i), kovcg(:,ie), kovcg(:,iw), kovcg(:,in), kovcg(:,is), &
-                       grid % cth_curv(:,i), grid % sth_curv(:,i), grid % dxn(i), grid % dxs(i), &
-                       grid % dye(i), grid % dyw(i), currents, &
+                       grid % cth_e(:,i), grid % cth_w(:,i), grid % sth_n(:,i), grid % sth_s(:,i), &
+                       grid % dxn(i), grid % dxs(i), grid % dye(i), grid % dyw(i), currents, &
                        uc(i) + uc(grid % iie(i)), uc(i) + uc(grid % iiw(i)), &
                        vc(i) + vc(grid % iin(i)), vc(i) + vc(grid % iis(i)), &
                        0.25 * self % dts * grid % oneovar(i), ef(:,:,i))

@@ -248,7 +248,7 @@ contains
     type(grid_type) :: grid
     real, parameter :: rotation = 30 * dr, lat0 = 40
     real :: lon(9,7), lat(9,7), x, y, curvature
-    integer :: ncid, xdim, ydim, lonid, latid, m, n, i
+    integer :: ncid, xdim, ydim, lonid, latid, m, n, i, stat
     logical :: ok
 
     ! in the tangent plane of the center cell, by 0.5 degrees
@@ -284,6 +284,23 @@ contains
          .and. abs(grid % kappa_x(i) / (curvature * cos(rotation)) - 1) < 1e-3 &
          .and. abs(grid % kappa_y(i) / (-curvature * sin(rotation)) - 1) < 1e-3
 
+    call grid % finalize()
+
+    ! A pole is allowed on a masked edge, but not in an active cell.
+    call nc_check(nf90_open('output/test_grid/umwm.grid', nf90_write, ncid))
+    call nc_check(nf90_inq_varid(ncid, 'lat', latid))
+    call nc_check(nf90_put_var(ncid, latid, 90., start=[5,7]))
+    call nc_check(nf90_close(ncid))
+    call grid % initialize(config, stat)
+    ok = ok .and. stat == 0
+    call grid % finalize()
+
+    call nc_check(nf90_open('output/test_grid/umwm.grid', nf90_write, ncid))
+    call nc_check(nf90_inq_varid(ncid, 'lat', latid))
+    call nc_check(nf90_put_var(ncid, latid, -90., start=[5,4]))
+    call nc_check(nf90_close(ncid))
+    call grid % initialize(config, stat)
+    ok = ok .and. stat /= 0
     call grid % finalize()
 
     res = test('rotated_grid_from_file', ok)

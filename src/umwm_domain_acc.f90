@@ -139,6 +139,7 @@ contains
                     grid % iw, grid % in, grid % is, grid % iie, grid % iiw, grid % iin, &
                     grid % iis, grid % dxn, grid % dxs, grid % dye, grid % dyw, grid % oneovar, &
                     grid % kappa_x, grid % kappa_y, &
+                    grid % cth_e, grid % cth_w, grid % sth_n, grid % sth_s, &
                     grid % cth_curv, grid % sth_curv, self % cg0, self % kovcg, self % invcp0, &
                     self % cgdlncp_dx, self % cgdlncp_dy, self % du_dx, self % du_dy, &
                     self % dv_dx, self % dv_dy)
@@ -509,7 +510,8 @@ contains
 
   subroutine advect_acc(om, pm, i1, i2, h1, h2, imm, currents, dts, dth, dlnf, e, ef, oc, &
                         fice, fice_uth, uc, vc, east, west, north, south, iie, iiw, iin, iis, &
-                        dxn, dxs, dye, dyw, oneovar, kappa_x, kappa_y, cth, sth, cg0, kovcg, &
+                        dxn, dxs, dye, dyw, oneovar, kappa_x, kappa_y, cth_e, cth_w, sth_n, sth_s, &
+                        cth, sth, cg0, kovcg, &
                         invcp0, cgdlncp_dx, cgdlncp_dy, du_dx, du_dy, dv_dx, dv_dy)
     ! Propagates and refracts the spectrum e at all cells, and with currents
     ! shifts it in frequency, conserving the wave action, and integrates
@@ -525,6 +527,7 @@ contains
     integer, intent(in), dimension(imm) :: east, west, north, south, iie, iiw, iin, iis
     real, intent(in), dimension(i1:i2) :: dxn, dxs, dye, dyw, oneovar, du_dx, du_dy, dv_dx, dv_dy
     real, intent(in), dimension(i1:i2) :: kappa_x, kappa_y ! geodesic curvature of the parallels
+    real, intent(in), dimension(pm,i1:i2) :: cth_e, cth_w, sth_n, sth_s
     real, intent(in) :: cth(pm,i1:i2), sth(pm,i1:i2) ! ray directions in the grid frame
     real, intent(in), dimension(om,h1:h2) :: cg0, kovcg
     real, intent(in), dimension(om,i1:i2) :: invcp0, cgdlncp_dx, cgdlncp_dy
@@ -535,7 +538,7 @@ contains
     real :: uc_e, uc_w, vc_n, vc_s, feup, fedn, fwup, fwdn, fnup, fndn, fsup, fsdn, f_out
     real :: rate_minus, rate, rate_plus, a_minus, a_plus, inv_kovcg, re, rw, rn, rs
     real :: rot_minus, rot, rot_plus
-    real :: ax_out, ax_in, e_x, ay_out, ay_in, e_y, efop, prev, cur, next, first
+    real :: ae, aw, an, as, efop, prev, cur, next, first
     integer :: i, o, p, n, no, nt, ne, nw, nn, ns, pl, pr, nsub_r, nsub_f
     logical :: shift
 
@@ -611,7 +614,7 @@ contains
         ! propagation (see propagation), and the refraction and frequency
         ! shift in a single substep, for each spectral bin
         !$acc loop vector collapse(2) &
-        !$acc   private(inv_kovcg, re, rw, rn, rs, ax_out, ax_in, e_x, ay_out, ay_in, e_y, efop, &
+        !$acc   private(inv_kovcg, re, rw, rn, rs, ae, aw, an, as, efop, &
         !$acc           pl, pr, rot_minus, rot, rot_plus, rate_minus, rate, rate_plus, a_minus, &
         !$acc           a_plus)
         do p = 1, pm
@@ -624,28 +627,16 @@ contains
             rn = kovcg(o,nn) * inv_kovcg
             rs = kovcg(o,ns) * inv_kovcg
 
-            ! out through the downstream edges in x and y, in through the upstream ones
-            if (cth(p,i) >= 0) then
-              ax_out = (cg0(o,i) + cg0(o,ne)) * dye(i)
-              ax_in = (cg0(o,i) + cg0(o,nw)) * dyw(i) * rw
-              e_x = e(o,p,nw)
-            else
-              ax_out = (cg0(o,i) + cg0(o,nw)) * dyw(i)
-              ax_in = (cg0(o,i) + cg0(o,ne)) * dye(i) * re
-              e_x = e(o,p,ne)
-            end if
-            if (sth(p,i) >= 0) then
-              ay_out = (cg0(o,i) + cg0(o,nn)) * dxn(i)
-              ay_in = (cg0(o,i) + cg0(o,ns)) * dxs(i) * rs
-              e_y = e(o,p,ns)
-            else
-              ay_out = (cg0(o,i) + cg0(o,ns)) * dxs(i)
-              ay_in = (cg0(o,i) + cg0(o,nn)) * dxn(i) * rn
-              e_y = e(o,p,nn)
-            end if
-            efop = ef(o,p,i) - dt_over_area * propagation_flux(2 * abs(cth(p,i)), ax_out, ax_in, &
-                                                               e_x, 2 * abs(sth(p,i)), ay_out, &
-                                                               ay_in, e_y, e(o,p,i))
+            ! One upwind flux per face, as in propagation.
+            ae = (cg0(o,i) + cg0(o,ne)) * dye(i)
+            aw = (cg0(o,i) + cg0(o,nw)) * dyw(i)
+            an = (cg0(o,i) + cg0(o,nn)) * dxn(i)
+            as = (cg0(o,i) + cg0(o,ns)) * dxs(i)
+            efop = ef(o,p,i) - 2 * dt_over_area * ( &
+                propagation_flux(cth_e(p,i), ae, ae * re, e(o,p,i), e(o,p,ne)) &
+              + propagation_flux(-cth_w(p,i), aw, aw * rw, e(o,p,i), e(o,p,nw)) &
+              + propagation_flux(sth_n(p,i), an, an * rn, e(o,p,i), e(o,p,nn)) &
+              + propagation_flux(-sth_s(p,i), as, as * rs, e(o,p,i), e(o,p,ns)))
             if (currents) &
               efop = efop - dt_over_area * (f_out * e(o,p,i) + fedn * re * e(o,p,ne) &
                                             - fwup * rw * e(o,p,nw) + fndn * rn * e(o,p,nn) &

@@ -42,7 +42,8 @@ type :: grid_type
   integer, allocatable :: istart_all(:), iend_all(:), ilen_all(:)
   integer, allocatable :: iistart_all(:), iiend_all(:)
 
-  real, allocatable :: cth_curv(:,:), sth_curv(:,:)
+  real, allocatable :: cth_curv(:,:), sth_curv(:,:) ! cell centers
+  real, allocatable :: cth_e(:,:), cth_w(:,:), sth_n(:,:), sth_s(:,:) ! face normals
 
   real, allocatable :: ar_2d(:,:), curv(:,:)
   real, allocatable :: d_2d(:,:), dlon(:,:), dlat(:,:)
@@ -57,6 +58,7 @@ type :: grid_type
 contains
   procedure :: initialize
   procedure :: initialize_direction_projection
+  procedure :: advection_time_step
   procedure :: print_diagnostics
   procedure :: finalize
   procedure :: remap_i2mn
@@ -71,13 +73,23 @@ end type grid_type
 
 contains
 
-subroutine initialize(self, config)
+subroutine initialize(self, config, stat)
   class(grid_type), intent(inout) :: self
   type(config_type), intent(in) :: config
+  integer, intent(out), optional :: stat
 
+  if (present(stat)) stat = 0
   call self % allocate_native(config)
   call self % define_grid(config)
   call self % define_masks(config)
+  ! East is undefined at a geographic pole. Check the full mask on every
+  ! rank before partitioning, allowing poles in the inactive boundary rows.
+  if (any(self % mask == 1 .and. abs(self % lat) >= 90.)) then
+    if (.not. present(stat)) error stop 'umwm: active grid latitudes must be strictly between -90 and 90 degrees'
+    stat = 1
+    call self % finalize()
+    return
+  end if
   call self % partition(config)
   call self % allocate_remapped()
   call self % remap(config)
@@ -967,25 +979,60 @@ subroutine initialize_direction_projection(self, spectrum)
   class(grid_type), intent(inout) :: self
   type(spectrum_type), intent(in) :: spectrum
 
-  integer :: i, p
+  integer :: i, ie, iw, in, is
+  real :: th(spectrum % num_directions)
 
   if (allocated(self % cth_curv)) deallocate(self % cth_curv)
   if (allocated(self % sth_curv)) deallocate(self % sth_curv)
+  if (allocated(self % cth_e)) deallocate(self % cth_e, self % cth_w, self % sth_n, self % sth_s)
 
   allocate(self % cth_curv(spectrum % num_directions,self % istart:self % iend))
   allocate(self % sth_curv(spectrum % num_directions,self % istart:self % iend))
 
-  ! the wave directions, anti-clockwise from east, in the frame of the grid:
+  allocate(self % cth_e, self % cth_w, self % sth_n, self % sth_s, mold=self % cth_curv)
+
+  ! Refraction uses the grid frame at the center. For propagation average
+  ! the projections (not the angles) on each face. True neighbor indices
+  ! give both sides the same geometry across tile and periodic boundaries.
+  th = real(spectrum % direction)
   do i = self % istart, self % iend
-    do p = 1, spectrum % num_directions
-      self % cth_curv(p,i) = cos(real(spectrum % direction(p), kind(self % cth_curv)) &
-                            + self % curv(self % mi(i), self % ni(i)))
-      self % sth_curv(p,i) = sin(real(spectrum % direction(p), kind(self % sth_curv)) &
-                            + self % curv(self % mi(i), self % ni(i)))
-    end do
+    ! On an open face only the active cell has a defined direction.
+    ie = merge(self % iie(i), i, self % iie(i) <= self % im)
+    iw = merge(self % iiw(i), i, self % iiw(i) <= self % im)
+    in = merge(self % iin(i), i, self % iin(i) <= self % im)
+    is = merge(self % iis(i), i, self % iis(i) <= self % im)
+    self % cth_curv(:,i) = cos(th + self % curv(self % mi(i), self % ni(i)))
+    self % sth_curv(:,i) = sin(th + self % curv(self % mi(i), self % ni(i)))
+    self % cth_e(:,i) = 0.5 * (self % cth_curv(:,i) + cos(th + self % curv(self % mi(ie), self % ni(ie))))
+    self % cth_w(:,i) = 0.5 * (self % cth_curv(:,i) + cos(th + self % curv(self % mi(iw), self % ni(iw))))
+    self % sth_n(:,i) = 0.5 * (self % sth_curv(:,i) + sin(th + self % curv(self % mi(in), self % ni(in))))
+    self % sth_s(:,i) = 0.5 * (self % sth_curv(:,i) + sin(th + self % curv(self % mi(is), self % ni(is))))
   end do
 
 end subroutine initialize_direction_projection
+
+
+pure real function advection_time_step(self, max_cg, dth) result(dt)
+  ! Propagation and great-circle turning draw from the same spectrum.
+  ! Bound their combined outgoing fraction per unit distance, including
+  ! both faces of an axis when the normal velocity changes sign.
+  class(grid_type), intent(in) :: self
+  real, intent(in) :: max_cg, dth
+  real :: spatial, turning, outflow
+  integer :: i
+
+  outflow = 0
+  do i = self % istart, self % iend
+    spatial = self % oneovar(i) * maxval( &
+        max(self % cth_e(:,i), 0.) * self % dye(i) - min(self % cth_w(:,i), 0.) * self % dyw(i) &
+      + max(self % sth_n(:,i), 0.) * self % dxn(i) - min(self % sth_s(:,i), 0.) * self % dxs(i))
+    ! As in refraction_outflow, use the larger of the one-face rate
+    ! and the bound on divergence through both directional faces.
+    turning = hypot(self % kappa_x(i), self % kappa_y(i)) * max(1., 1. / dth)
+    outflow = max(outflow, spatial + turning)
+  end do
+  dt = 0.98 / (max_cg * outflow)
+end function advection_time_step
 
 
 pure function remap_i2mn(self, field_i) result(field_mn)
@@ -1036,6 +1083,7 @@ subroutine finalize(self)
   if (allocated(self % iistart_all)) deallocate(self % iistart_all, self % iiend_all)
   if (allocated(self % cth_curv)) deallocate(self % cth_curv)
   if (allocated(self % sth_curv)) deallocate(self % sth_curv)
+  if (allocated(self % cth_e)) deallocate(self % cth_e, self % cth_w, self % sth_n, self % sth_s)
   if (allocated(self % ar_2d)) deallocate(self % ar_2d)
   if (allocated(self % curv)) deallocate(self % curv)
   if (allocated(self % d_2d)) deallocate(self % d_2d, self % dlon, self % dlat, self % dx_2d, self % dy_2d)

@@ -1,4 +1,5 @@
 program test_advection
+  use iso_fortran_env, only: real64
   use tuff, only: test, test_result
   use umwm_advection, only: current_rotation_rate, depth_rotation_rate, frequency_shift, &
                             great_circle_rotation_rate, propagation, refraction
@@ -36,6 +37,7 @@ program test_advection
     test(action_flux_is_conserved_on_opposing_current), &
     test(great_circle_rotation_follows_clairaut), &
     test(uniform_isotropic_swell_stays_so_on_a_sphere), &
+    test(great_circle_step_stays_positive), &
     test(swell_follows_great_circles), &
     test(swell_follows_great_circles_on_rotated_grid) &
   ])
@@ -308,7 +310,7 @@ contains
       do i = 1, n
         call propagation(1, 1, 1, e(:,:,i), e(:,:,i+1), e(:,:,i-1), e(:,:,i), e(:,:,i), &
                          cg(:,i), cg(:,i+1), cg(:,i-1), cg(:,i), cg(:,i), kovcg(:,i), &
-                         kovcg(:,i+1), kovcg(:,i-1), kovcg(:,i), kovcg(:,i), cth_x, sth_x, &
+                         kovcg(:,i+1), kovcg(:,i-1), kovcg(:,i), kovcg(:,i), cth_x, cth_x, sth_x, sth_x, &
                          dx, dx, dx, dx, .false., 0., 0., 0., 0., 0.25 * dt / dx**2, ef(:,:,i))
       end do
       e(:,:,1:n) = ef(:,:,1:n)
@@ -360,7 +362,7 @@ contains
       ef = e
       do i = 1, n
         call propagation(nf, 1, nf, e(:,:,i), e(:,:,i+1), e(:,:,i-1), e(:,:,i), e(:,:,i), &
-                         cg, cg, cg, cg, cg, kovcg, kovcg, kovcg, kovcg, kovcg, cth_x, sth_x, &
+                         cg, cg, cg, cg, cg, kovcg, kovcg, kovcg, kovcg, kovcg, cth_x, cth_x, sth_x, sth_x, &
                          dx, dx, dx, dx, .true., u(i) + u(i+1), u(i) + u(i-1), 0., 0., &
                          0.25 * dt / dx**2, ef(:,:,i))
         call frequency_shift(nf, 1, nf, e(:,:,i), kovcg, invcp, cg, zero, zero, u(i), 0., &
@@ -482,6 +484,34 @@ contains
   end function uniform_isotropic_swell_stays_so_on_a_sphere
 
 
+  function great_circle_step_stays_positive() result(res)
+    ! At 59.5N a unit bin heading 45 degrees south of east went negative
+    ! when the time step allowed a full spatial outflow plus the turning.
+    type(test_result) :: res
+    type(grid_type) :: grid
+    real, parameter :: cg = 25.
+    real, allocatable :: e(:,:,:), cgv(:,:), kovcg(:,:)
+    real :: dt, ef(1,nd)
+    integer :: i
+
+    call lonlat_grid(grid, -10., 56., 1., 15, 10, dlat=0.5)
+    allocate(e(1,nd,0:grid % imm), cgv(1,0:grid % imm), kovcg(1,0:grid % imm))
+    cgv = cg
+    kovcg = 1
+    i = grid % ii(6,8)
+    e = 0
+    e(1,14,i) = 1
+    ef = e(:,:,i)
+    dt = grid % advection_time_step(cg, dth)
+    call propagate(grid, i, e, cgv, kovcg, dt, ef)
+    call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
+                    grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
+                    grid % sth_curv(:,i), dt, dth, ef)
+    res = test('great_circle_step_stays_positive', dt > 0 .and. all(ef >= 0) .and. ef(1,13) > 0)
+    call grid % finalize()
+  end function great_circle_step_stays_positive
+
+
   function swell_follows_great_circles() result(res)
     ! Packets of 15 s swell in deep water, of group speed 11.7 m/s, from
     ! 40N, 40E on a one-degree lon-lat grid, one launched east and one west,
@@ -492,11 +522,11 @@ contains
     real, parameter :: cg = 11.7, distance = 4e6, lon0 = 40, lat0 = 40
     type(grid_type) :: grid
     real :: lat_east, lon_east, lat_west, lon_west, lat_gc, lon_gc_east, lon_gc_west
-    real :: error_east, error_west
+    real :: error_east, error_west, balance_east, balance_west
     logical :: ok
     call lonlat_grid(grid, -25., 15., 1., 131, 46)
-    call propagate_packet(grid, cg, lon0, lat0, [18, 19], distance, lat_east, lon_east)
-    call propagate_packet(grid, cg, lon0, lat0, [1, nd], distance, lat_west, lon_west)
+    call propagate_packet(grid, cg, lon0, lat0, [18, 19], distance, lat_east, lon_east, balance_east)
+    call propagate_packet(grid, cg, lon0, lat0, [1, nd], distance, lat_west, lon_west, balance_west)
     call grid % finalize()
     call great_circle(lon0, lat0, 0., distance, lon_gc_east, lat_gc)
     call great_circle(lon0, lat0, real(twopi) / 2, distance, lon_gc_west, lat_gc)
@@ -504,10 +534,12 @@ contains
     error_west = central_angle(lon_west, lat_west, lon_gc_west, lat_gc) * r_earth
     ok = error_east < 0.04 * distance .and. error_west < 0.04 * distance &
          .and. abs(lat_east - lat_west) < 0.05 .and. abs(lon_east + lon_west - 2 * lon0) < 0.05
+    ok = ok .and. max(abs(balance_east), abs(balance_west)) < 1e-5
     res = test('swell_follows_great_circles', ok)
-    if (.not. res % ok) write(stderr, '(a,8f9.3)') &
+    if (.not. res % ok) write(stderr, '(a,8f9.3,a,2es12.4)') &
       'test_advection: east packet and great circle (lat, lon), west packet and great circle: ', &
-      lat_east, lon_east, lat_gc, lon_gc_east, lat_west, lon_west, lat_gc, lon_gc_west
+      lat_east, lon_east, lat_gc, lon_gc_east, lat_west, lon_west, lat_gc, lon_gc_west, &
+      ' relative action imbalance: ', balance_east, balance_west
   end function swell_follows_great_circles
 
 
@@ -523,21 +555,23 @@ contains
     real, parameter :: cg = 11.7, distance = 3e6, lon0 = 0, lat0 = 45
     type(grid_type) :: grid
     real :: lat_east, lon_east, lat_west, lon_west, lat_gc, lon_gc_east, lon_gc_west
-    real :: error_east, error_west
+    real :: error_east, error_west, balance_east, balance_west
     logical :: ok
     call rotated_pole_grid(grid, 90 - lat0, 71, 41)
-    call propagate_packet(grid, cg, lon0, lat0, [18, 19], distance, lat_east, lon_east)
-    call propagate_packet(grid, cg, lon0, lat0, [1, nd], distance, lat_west, lon_west)
+    call propagate_packet(grid, cg, lon0, lat0, [18, 19], distance, lat_east, lon_east, balance_east)
+    call propagate_packet(grid, cg, lon0, lat0, [1, nd], distance, lat_west, lon_west, balance_west)
     call grid % finalize()
     call great_circle(lon0, lat0, 0., distance, lon_gc_east, lat_gc)
     call great_circle(lon0, lat0, real(twopi) / 2, distance, lon_gc_west, lat_gc)
     error_east = central_angle(lon_east, lat_east, lon_gc_east, lat_gc) * r_earth
     error_west = central_angle(lon_west, lat_west, lon_gc_west, lat_gc) * r_earth
     ok = error_east < 0.05 * distance .and. error_west < 0.05 * distance
+    ok = ok .and. max(abs(balance_east), abs(balance_west)) < 1e-5
     res = test('swell_follows_great_circles_on_rotated_grid', ok)
-    if (.not. res % ok) write(stderr, '(a,8f9.3)') &
+    if (.not. res % ok) write(stderr, '(a,8f9.3,a,2es12.4)') &
       'test_advection: east packet and great circle (lat, lon), west packet and great circle: ', &
-      lat_east, lon_east, lat_gc, lon_gc_east, lat_west, lon_west, lat_gc, lon_gc_west
+      lat_east, lon_east, lat_gc, lon_gc_east, lat_west, lon_west, lat_gc, lon_gc_west, &
+      ' relative action imbalance: ', balance_east, balance_west
   end function swell_follows_great_circles_on_rotated_grid
 
 
@@ -593,11 +627,12 @@ contains
   end subroutine nc_check
 
 
-  subroutine lonlat_grid(grid, lon0, lat0, spacing, mm, nm)
+  subroutine lonlat_grid(grid, lon0, lat0, spacing, mm, nm, dlat)
     ! A regional lon-lat grid of mm x nm cells from (lon0, lat0) by spacing
     ! [deg], with the directions of the spectrum projected onto it.
     type(grid_type), intent(out) :: grid
     real, intent(in) :: lon0, lat0, spacing
+    real, intent(in), optional :: dlat
     integer, intent(in) :: mm, nm
     type(config_type) :: config
     config = config_type('namelists/default_main.nml')
@@ -608,6 +643,7 @@ contains
     config % lat0 = lat0
     config % dlon = spacing
     config % dlat = spacing
+    if (present(dlat)) config % dlat = dlat
     call grid % initialize(config)
     call grid % initialize_direction_projection(spectrum_type(nf, nd, 0.05_rk, 0.1_rk))
   end subroutine lonlat_grid
@@ -623,22 +659,24 @@ contains
     associate(ie => grid % ie(i), iw => grid % iw(i), in => grid % in(i), is => grid % is(i))
     call propagation(1, nd, 1, e(:,:,i), e(:,:,ie), e(:,:,iw), e(:,:,in), e(:,:,is), &
                      cg(:,i), cg(:,ie), cg(:,iw), cg(:,in), cg(:,is), kovcg(:,i), kovcg(:,ie), &
-                     kovcg(:,iw), kovcg(:,in), kovcg(:,is), grid % cth_curv(:,i), &
-                     grid % sth_curv(:,i), grid % dxn(i), grid % dxs(i), grid % dye(i), &
-                     grid % dyw(i), .false., 0., 0., 0., 0., 0.25 * dt * grid % oneovar(i), ef)
+                     kovcg(:,iw), kovcg(:,in), kovcg(:,is), grid % cth_e(:,i), &
+                     grid % cth_w(:,i), grid % sth_n(:,i), grid % sth_s(:,i), &
+                     grid % dxn(i), grid % dxs(i), grid % dye(i), grid % dyw(i), .false., &
+                     0., 0., 0., 0., 0.25 * dt * grid % oneovar(i), ef)
     end associate
   end subroutine propagate
 
 
-  subroutine propagate_packet(grid, cg, lon0, lat0, bins, distance, lat, lon)
+  subroutine propagate_packet(grid, cg, lon0, lat0, bins, distance, lat, lon, balance)
     ! Propagates and refracts a Gaussian packet of e-folding radius 2.5
     ! degrees at (lon0, lat0) [deg], in the direction bins, at the uniform
     ! group speed cg over distance, and returns the center of its energy on
-    ! the sphere (lat, lon) [deg].
+    ! the sphere (lat, lon) [deg] and the relative action imbalance.
     type(grid_type), intent(in) :: grid
     real, intent(in) :: cg, lon0, lat0, distance
     integer, intent(in) :: bins(:)
-    real, intent(out) :: lat, lon
+    real, intent(out) :: lat, lon, balance
+    real(real64) :: initial, exported, remaining
     real, allocatable :: e(:,:,:), ef(:,:,:), cgv(:,:), kovcg(:,:)
     real :: dt, w, x, y, z, clat
     integer :: i, n, num_steps
@@ -652,13 +690,26 @@ contains
                                          grid % lat(grid % mi(i), grid % ni(i))) &
                           / (2.5 * dr))**2)
     end do
-    ! at 0.9 of the largest stable time step, cg dt (1/dx + 1/dy) = 1
+    ! With k/cg = 1 the area integral of e is proportional to action.
+    initial = sum(sum(real(e(1,:,1:grid % im),real64), dim=1) * grid % ar)
+    exported = 0
+    ! Use the same conservative spatial step on both grids.
     num_steps = ceiling(distance * (1 / minval(grid % dx(1:grid % im)) &
                                     + 1 / minval(grid % dy(1:grid % im))) / 0.9)
     dt = distance / cg / num_steps
     do n = 1, num_steps
       ef = e
       do i = grid % istart, grid % iend
+        ! The exterior spectrum is zero. Count only outgoing action on
+        ! open faces, independently of the interior propagation kernel.
+        if (grid % iie(i) > grid % im) exported = exported + cg * dt * grid % dye(i) &
+          * sum(e(1,:,i) * max(grid % cth_e(:,i), 0.))
+        if (grid % iiw(i) > grid % im) exported = exported + cg * dt * grid % dyw(i) &
+          * sum(e(1,:,i) * max(-grid % cth_w(:,i), 0.))
+        if (grid % iin(i) > grid % im) exported = exported + cg * dt * grid % dxn(i) &
+          * sum(e(1,:,i) * max(grid % sth_n(:,i), 0.))
+        if (grid % iis(i) > grid % im) exported = exported + cg * dt * grid % dxs(i) &
+          * sum(e(1,:,i) * max(-grid % sth_s(:,i), 0.))
         call propagate(grid, i, e, cgv, kovcg, dt, ef(:,:,i))
         call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
                         grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
@@ -666,6 +717,8 @@ contains
       end do
       e(:,:,1:grid % im) = ef(:,:,1:grid % im)
     end do
+    remaining = sum(sum(real(e(1,:,1:grid % im),real64), dim=1) * grid % ar)
+    balance = real((remaining + exported - initial) / initial)
     x = 0
     y = 0
     z = 0
