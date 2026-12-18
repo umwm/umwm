@@ -477,9 +477,9 @@ contains
     real :: change_propagation, change_both
     logical :: ok
     call lambert_grid(grid, 60e3, 101, 71)
-    ok = maxval(grid % curv) > 30 * dr .and. minval(grid % curv) < -30 * dr
     call uniform_isotropic_step(grid, 1800., 2, ok, change_propagation, change_both)
-    ok = ok .and. change_both < 0.01 * change_propagation
+    ok = ok .and. change_both < 0.01 * change_propagation &
+         .and. maxval(grid % curv) > 30 * dr .and. minval(grid % curv) < -30 * dr
     call grid % finalize()
     res = test('uniform_isotropic_swell_stays_so_on_lambert_grid', ok)
     if (.not. res % ok) write(stderr, '(a,2es12.4)') &
@@ -492,13 +492,13 @@ contains
     ! Propagates, and then also refracts, a uniform and isotropic spectrum
     ! of group speed 11.7 m/s over dt at the cells of the grid that are more
     ! than margin cells inside its outer sea cells, and returns the largest
-    ! change of a bin by the propagation, and by both. ok is set to .false.
-    ! if the change of a bin by the propagation is not (cg/R) tan(lat) sin(th)
-    ! dt to within 2% of its amplitude, for the direction th relative to east.
+    ! change of a bin by the propagation, and by both. ok is whether the
+    ! change of each bin by the propagation is (cg/R) tan(lat) sin(th) dt to
+    ! within 2% of its amplitude, for the direction th relative to east.
     type(grid_type), intent(in) :: grid
     real, intent(in) :: dt
     integer, intent(in) :: margin
-    logical, intent(inout) :: ok
+    logical, intent(out) :: ok
     real, intent(out) :: change_propagation, change_both
     real, parameter :: cg = 11.7
     real, allocatable :: e(:,:,:), ef(:,:,:), cgv(:,:), kovcg(:,:)
@@ -509,6 +509,7 @@ contains
     e = 1
     cgv = cg
     kovcg = 1
+    ok = .true.
     change_propagation = 0
     change_both = 0
     do i = grid % istart, grid % iend
