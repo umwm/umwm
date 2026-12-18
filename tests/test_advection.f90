@@ -16,9 +16,12 @@ program test_advection
 
   integer, parameter :: nf = 3, nd = 36
   real, parameter :: dth = real(twopi) / nd
-  ! The direction of the one-dimensional tests, along x. As named arrays,
-  ! unlike array constructors, they need no temporary at each call.
+  ! The direction of the one-dimensional tests, along x, and the zero
+  ! gradient of the phase speed of the tests of one frequency in deep water.
+  ! As named arrays, unlike array constructors, they need no temporary at
+  ! each call.
   real, parameter :: cth_x(1) = [1.], sth_x(1) = [0.]
+  real, parameter :: deep_water(1) = [0.]
 
   type(test_result) :: suite
 
@@ -524,7 +527,7 @@ contains
         ok = ok .and. abs(ef(1,p,i) - 1 - expected * sth) < 0.02 * expected
       end do
       change_propagation = max(change_propagation, maxval(abs(ef(:,:,i) - 1)))
-      call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
+      call refraction(1, nd, 1, e(:,:,i), cgv(:,i), deep_water, deep_water, grid % kappa_x(i), &
                       grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
                       grid % sth_curv(:,i), dt, dth, ef(:,:,i))
       change_both = max(change_both, maxval(abs(ef(:,:,i) - 1)))
@@ -552,7 +555,7 @@ contains
     ef = e(:,:,i)
     dt = grid % advection_time_step(cg, dth)
     call propagate(grid, i, e, cgv, kovcg, dt, ef)
-    call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
+    call refraction(1, nd, 1, e(:,:,i), cgv(:,i), deep_water, deep_water, grid % kappa_x(i), &
                     grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
                     grid % sth_curv(:,i), dt, dth, ef)
     res = test('great_circle_step_stays_positive', dt > 0 .and. all(ef >= 0) .and. ef(1,13) > 0)
@@ -903,7 +906,7 @@ contains
         if (grid % iis(i) > grid % im) exported = exported + cg * dt * grid % dxs(i) &
           * sum(e(1,:,i) * max(-grid % sth_s(:,i), 0.))
         call propagate(grid, i, e, cgv, kovcg, dt, ef(:,:,i))
-        call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
+        call refraction(1, nd, 1, e(:,:,i), cgv(:,i), deep_water, deep_water, grid % kappa_x(i), &
                         grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
                         grid % sth_curv(:,i), dt, dth, ef(:,:,i))
       end do
