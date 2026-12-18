@@ -6,9 +6,10 @@ real cases from the ERA5 reanalysis, which prepare their input files from
 it when they run. Each case is a directory with its `main.nml` namelist,
 whose leading comments describe the case, and the `spectrum.nml` points of
 its spectrum output; `cases.txt` lists the cases. The `seamount`,
-`eddy-field` and `great-circle-propagation` cases include bathymetry,
-steady currents and an initial swell, respectively, in their `input/`
-directories. Each includes a `make_input.py` script to regenerate its input.
+`eddy-field` and `great-circle-propagation` cases include their bathymetry,
+their steady currents, and the bathymetry of the world ocean and an initial
+swell, respectively, in their `input/` directories. Each includes a
+`make_input.py` script to regenerate its input.
 
 | Case | What it shows | Grid |
 | --- | --- | --- |
@@ -266,9 +267,20 @@ distance, with a standard deviation of 300 km and a peak significant wave
 height of 4 m. The ray turns north near 63°S, passes south of New Zealand
 and crosses the Pacific toward California.
 
-The 1° grid is periodic in longitude and spans 78°S to 78°N. The ocean
-is 4,000 m deep everywhere, with no continents, wind or currents. The
-model reads the supplied wave partition once. At launch, a single 18 s
+The 1° grid is periodic in longitude and spans 78°S to 78°N. Its land
+mask and bathymetry, in `input/umwm.gridtopo`, are those of the world ocean
+in ETOPO1, the 1 arc-minute global relief model of NOAA (Amante and Eakins,
+2009, [doi:10.7289/V5C8276M](https://doi.org/10.7289/V5C8276M)): a cell is
+sea if at least half of it is ocean, at the mean depth of that ocean. The
+ocean is the relief below sea level that is joined to the open ocean, so
+that the Caspian Sea, the lakes, and the dry land below sea level are land,
+as are the ice shelves of Antarctica. Islands smaller than half a cell,
+such as Kerguelen, next to the launch point, and Hawaii, are shoals or open
+water. There is no wind, current, or sea ice. `python make_input.py`
+regenerates the swell, and `python make_input.py ETOPO1_Ice_c_gmt4.grd`
+also the bathymetry, from the ETOPO1 file whose address is in the script.
+
+The model reads the supplied wave partition once. At launch, a single 18 s
 frequency bin and 5° direction bin hold all the variance to single precision.
 The other directions allow the swell to turn as it travels. The other
 two frequencies are diagnostic and remain empty in calm air. The tiny
@@ -281,12 +293,18 @@ fields and point spectra every six hours.
 ./umwm examples/great-circle-propagation -o runs/great-circle
 ```
 
-The deep-water group speed `g T / (4 π)` is about 14.05 m/s.
-As a check, the energy center reaches about 62°S on day 3 and crosses
-the date line around day 6. By day 15 it is near 35°N, 119.5°W, about
-268 km from the analytical ray after 18,205 km of travel. The peak
-significant wave height falls to about 0.78 m as the packet spreads,
-while the grid retains about 99.5% of the initial wave action.
+The deep-water group speed `g T / (4 π)` is about 14.05 m/s, and the
+analytical ray of an ocean without land travels 18,205 km in the 15 days,
+to 34°N, 122°W. The packet spreads as it travels, and the land takes what
+reaches it: Antarctica the southern flank of the packet, and Australia
+and New Zealand part of the northern one. As a check, the energy center
+reaches about 60°S on day 3, some 310 km north of the ray, and crosses the
+date line shortly after day 6. About 70% of the initial wave action is
+left on day 4 and 49% on day 8, which crosses the Pacific almost whole:
+48% is left on day 12, when the peak significant wave height is about
+0.55 m. The swell reaches North America from day 13. On day 15, the
+significant wave height at the `california` spectrum point, 34°N, 124°W,
+is about 0.54 m, and 29% of the wave action is left in the ocean.
 
 ## ERA5 cases
 

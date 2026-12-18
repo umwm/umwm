@@ -9,7 +9,7 @@ from umwm.config import unset_variables
 CASES = ["fetch-limited", "duration-limited", "jonswap", "wave-tank", "titan-ontario-lacus", "mars-jezero-lake",
          "seamount", "eddy-field", "great-circle-propagation", "era5-helene", "era5-global-1deg", "era5-global-0.25deg"]
 WITH_INPUTS = {"seamount": ["umwm.gridtopo"], "eddy-field": ["umwmin.nc"],
-               "great-circle-propagation": ["umwmin.nc"]}
+               "great-circle-propagation": ["umwm.gridtopo", "umwmin.nc"]}
 
 
 def test_list_cases(repo_root, tmp_path, monkeypatch):
@@ -161,6 +161,13 @@ def test_case_runs(library, tmp_path, name):
         spectra = domain.spectrum_output()
         assert np.all(np.isfinite(swh[sea])) and np.nanmin(swh) >= 0
         if name == "great-circle-propagation":
+            # The world ocean of ETOPO1, not an aquaplanet: Australia and
+            # Antarctica are land, and the launch cell is in deep water.
+            lon, lat, depth = (domain.grid_field(field) for field in ("lon", "lat", "depth"))
+            assert 0.6 < sea.mean() < 0.75
+            assert not sea[(lon == 135) & (lat == -25)] and not sea[(lon == 90) & (lat == -75)]
+            assert sea[(lon == 71) & (lat == -47)] and 1000 < depth[(lon == 71) & (lat == -47)] < 2000
+            assert 5000 < depth[sea].max() < 11000
             # A calm ocean outside the packet. In six hours its peak
             # moves southeast from the launch cell at 71E, 47S.
             y, x = np.unravel_index(np.nanargmax(swh), swh.shape)

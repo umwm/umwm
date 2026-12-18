@@ -3,8 +3,9 @@
 ! An 18 s Gaussian swell packet leaves the southern Indian Ocean at
 ! 71E, 47S, heading 47.5 degrees south of east. It travels south of
 ! Australia and New Zealand and across the Pacific toward California.
-! The ocean is flat and global, with no continents or currents.
-! Only the first frequency is prognostic. See make_input.py for the
+! The ocean is global, with the land mask and the bathymetry of ETOPO1
+! at 1 degree, and no wind, currents or sea ice. Only the first
+! frequency is prognostic. See make_input.py for the bathymetry and the
 ! initial spectrum.
 &DOMAIN
   isGlobal     = .true.               ! Global (.T.) or regional (.F.)
@@ -46,7 +47,7 @@
   gridFromFile  = .F.    ! Set to .T. if lon/lat fields are input from file
   delx          = 100000 ! Grid spacing in x [m] if not a lon-lat grid
   dely          = 100000 ! Grid spacing in y [m] if not a lon-lat grid
-  topoFromFile  = .F.    ! Flat ocean
+  topoFromFile  = .T.    ! Land mask and bathymetry from input/umwm.gridtopo
   dpt           = 4000   ! Constant water depth [m] if topoFromFile = .F.
   lon0          = 0      ! Longitude of cell (1,1) [deg]
   lat0          = -78    ! Latitude of cell (1,1) [deg]

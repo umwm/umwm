@@ -230,8 +230,9 @@ fetches of JONSWAP, a laboratory wave tank, lakes on Titan and Mars with
 their planetary parameters, and waves over a seamount and through a field
 of ocean eddies, whose bathymetry and currents come with the cases. The
 [great-circle example](examples/README.md#great-circle-propagation)
-tracks a swell packet from the Indian Ocean toward California. Each case
-has its own configuration directory.
+tracks a swell packet from the Indian Ocean toward California, over the
+land mask and bathymetry of the world ocean. Each case has its own
+configuration directory.
 
 ```
 ./umwm --list-cases
