@@ -42,7 +42,9 @@ type :: grid_type
   integer, allocatable :: istart_all(:), iend_all(:), ilen_all(:)
   integer, allocatable :: iistart_all(:), iiend_all(:)
 
-  real, allocatable :: cth_curv(:,:), sth_curv(:,:)
+  real, allocatable :: cos_curv(:), sin_curv(:) ! of the grid rotation, at all cells
+  real, allocatable :: cth_curv(:,:), sth_curv(:,:) ! cell centers
+  real, allocatable :: cth_e(:,:), cth_w(:,:), sth_n(:,:), sth_s(:,:) ! face normals
 
   real, allocatable :: ar_2d(:,:), curv(:,:)
   real, allocatable :: d_2d(:,:), dlon(:,:), dlat(:,:)
@@ -52,10 +54,13 @@ type :: grid_type
   real, allocatable :: ar(:), d(:), dx(:), dy(:)
   real, allocatable :: dxn(:), dxs(:), dyw(:), dye(:)
   real, allocatable :: oneovar(:), oneovdx(:), oneovdy(:)
+  real, allocatable :: kappa_x(:), kappa_y(:) ! geodesic curvature of the parallels [1/m]
 
 contains
   procedure :: initialize
   procedure :: initialize_direction_projection
+  procedure :: advection_time_step
+  procedure :: to_grid_frame
   procedure :: print_diagnostics
   procedure :: finalize
   procedure :: remap_i2mn
@@ -70,13 +75,23 @@ end type grid_type
 
 contains
 
-subroutine initialize(self, config)
+subroutine initialize(self, config, stat)
   class(grid_type), intent(inout) :: self
   type(config_type), intent(in) :: config
+  integer, intent(out), optional :: stat
 
+  if (present(stat)) stat = 0
   call self % allocate_native(config)
   call self % define_grid(config)
   call self % define_masks(config)
+  ! East is undefined at a geographic pole. Check the full mask on every
+  ! rank before partitioning, allowing poles in the inactive boundary rows.
+  if (any(self % mask == 1 .and. abs(self % lat) >= 90.)) then
+    if (.not. present(stat)) error stop 'umwm: active grid latitudes must be strictly between -90 and 90 degrees'
+    stat = 1
+    call self % finalize()
+    return
+  end if
   call self % partition(config)
   call self % allocate_remapped()
   call self % remap(config)
@@ -185,6 +200,7 @@ subroutine allocate_remapped(self)
   allocate(self % iiw(self % imm), self % iie(self % imm), &
            self % iis(self % imm), self % iin(self % imm))
   allocate(self % mi(self % imm), self % ni(self % imm))
+  allocate(self % cos_curv(self % imm), self % sin_curv(self % imm))
 
   allocate(self % ar(self % istart:self % iend))
   allocate(self % d(self % imm), self % dx(self % imm), self % dy(self % imm))
@@ -193,6 +209,7 @@ subroutine allocate_remapped(self)
   allocate(self % oneovar(self % istart:self % iend), &
            self % oneovdx(self % istart:self % iend), &
            self % oneovdy(self % istart:self % iend))
+  allocate(self % kappa_x(self % istart:self % iend), self % kappa_y(self % istart:self % iend))
 
 end subroutine allocate_remapped
 
@@ -327,34 +344,27 @@ subroutine define_grid(self, config)
     self % dy_2d(:,1) = 2 * self % dy_2d(:,2) - self % dy_2d(:,3)
     self % dy_2d(:,self % nm) = 2 * self % dy_2d(:,self % nm-1) - self % dy_2d(:,self % nm-2)
 
-    ! compute grid rotation for great circle propagation
+    ! Grid rotation: the angle of east anti-clockwise from the grid x axis
+    ! at the cell centers, which projects the wave directions, anti-clockwise
+    ! from east, onto the grid axes. It is zero on a lon-lat grid, whose x
+    ! lines are the parallels. The turning of the waves along great circles
+    ! relative to east is in the refraction (kappa_x and kappa_y).
     self % curv = 0
     do n = 1, self % nm
       do m = 2, self % mm - 1
-        self % curv(m,n) = atan2(sin(rlon(m+1,n) - rlon(m-1,n)) * cos(rlat(m+1,n)), &
-                                 cos(rlat(m-1,n)) * sin(rlat(m+1,n)) &
-                                -sin(rlat(m-1,n)) * cos(rlat(m+1,n)) &
-                                * cos(rlon(m+1,n) - rlon(m-1,n)))
+        self % curv(m,n) = grid_rotation(rlon(m-1,n), rlat(m-1,n), rlat(m,n), &
+                                         rlon(m+1,n), rlat(m+1,n))
       end do
     end do
 
     if (config % isglobal) then
-      m = 1
-      self % curv(m,:) = atan2(sin(rlon(m+1,:) - rlon(self % mm,:)) * cos(rlat(m+1,:)), &
-                               cos(rlat(self % mm,:)) * sin(rlat(m+1,:)) &
-                              -sin(rlat(self % mm,:)) * cos(rlat(m+1,:)) &
-                              * cos(rlon(m+1,:) - rlon(self % mm,:)))
       m = self % mm
-      self % curv(m,:) = atan2(sin(rlon(1,:) - rlon(m-1,:)) * cos(rlat(1,:)), &
-                               cos(rlat(m-1,:)) * sin(rlat(1,:)) &
-                              -sin(rlat(m-1,:)) * cos(rlat(1,:)) &
-                              * cos(rlon(1,:) - rlon(m-1,:)))
+      self % curv(1,:) = grid_rotation(rlon(m,:), rlat(m,:), rlat(1,:), rlon(2,:), rlat(2,:))
+      self % curv(m,:) = grid_rotation(rlon(m-1,:), rlat(m-1,:), rlat(m,:), rlon(1,:), rlat(1,:))
     else
       self % curv(1,:) = self % curv(2,:)
       self % curv(self % mm,:) = self % curv(self % mm-1,:)
     end if
-
-    self % curv = self % curv - 0.5 * pi
 
     deallocate(abscoslat, lon_tmp, rotx, roty, rlon, rlat)
 
@@ -706,6 +716,12 @@ subroutine remap(self, config)
     end do
   end do
 
+  ! the grid rotation at all cells, for the vectors (see to_grid_frame):
+  do i = 1, self % imm
+    self % cos_curv(i) = cos(self % curv(self % mi(i), self % ni(i)))
+    self % sin_curv(i) = sin(self % curv(self % mi(i), self % ni(i)))
+  end do
+
   ! neighboring point indices for advection and refraction:
   self % is = 0
   self % in = 0
@@ -954,6 +970,17 @@ subroutine remap(self, config)
   self % oneovdy = 1. / self % dy(self % istart:self % iend)
   self % oneovar = 1. / self % ar
 
+  ! The geodesic curvature of the parallels, tan(lat)/R, along the grid x
+  ! and y axes: the waves travel along great circles, which turn relative
+  ! to east (see great_circle_rotation_rate). On a lon-lat grid, tan(lat)/R
+  ! and zero; on a Cartesian grid, zero.
+  do i = self % istart, self % iend
+    m = self % mi(i)
+    n = self % ni(i)
+    self % kappa_x(i) = tan(dr * self % lat(m,n)) / r_earth * cos(self % curv(m,n))
+    self % kappa_y(i) = tan(dr * self % lat(m,n)) / r_earth * sin(self % curv(m,n))
+  end do
+
 end subroutine remap
 
 
@@ -961,25 +988,88 @@ subroutine initialize_direction_projection(self, spectrum)
   class(grid_type), intent(inout) :: self
   type(spectrum_type), intent(in) :: spectrum
 
-  integer :: i, p
+  integer :: i, ie, iw, in, is
+  real :: th(spectrum % num_directions)
 
   if (allocated(self % cth_curv)) deallocate(self % cth_curv)
   if (allocated(self % sth_curv)) deallocate(self % sth_curv)
+  if (allocated(self % cth_e)) deallocate(self % cth_e, self % cth_w, self % sth_n, self % sth_s)
 
   allocate(self % cth_curv(spectrum % num_directions,self % istart:self % iend))
   allocate(self % sth_curv(spectrum % num_directions,self % istart:self % iend))
 
-  ! calculate wave ray directions adjusted for grid curvature:
+  allocate(self % cth_e, self % cth_w, self % sth_n, self % sth_s, mold=self % cth_curv)
+
+  ! Refraction uses the grid frame at the center. For propagation average
+  ! the projections (not the angles) on each face. True neighbor indices
+  ! give both sides the same geometry across tile and periodic boundaries.
+  th = real(spectrum % direction)
   do i = self % istart, self % iend
-    do p = 1, spectrum % num_directions
-      self % cth_curv(p,i) = cos(real(spectrum % direction(p), kind(self % cth_curv)) &
-                            + self % curv(self % mi(i), self % ni(i)))
-      self % sth_curv(p,i) = sin(real(spectrum % direction(p), kind(self % sth_curv)) &
-                            + self % curv(self % mi(i), self % ni(i)))
-    end do
+    ! On an open face only the active cell has a defined direction.
+    ie = merge(self % iie(i), i, self % iie(i) <= self % im)
+    iw = merge(self % iiw(i), i, self % iiw(i) <= self % im)
+    in = merge(self % iin(i), i, self % iin(i) <= self % im)
+    is = merge(self % iis(i), i, self % iis(i) <= self % im)
+    self % cth_curv(:,i) = cos(th + self % curv(self % mi(i), self % ni(i)))
+    self % sth_curv(:,i) = sin(th + self % curv(self % mi(i), self % ni(i)))
+    self % cth_e(:,i) = 0.5 * (self % cth_curv(:,i) + cos(th + self % curv(self % mi(ie), self % ni(ie))))
+    self % cth_w(:,i) = 0.5 * (self % cth_curv(:,i) + cos(th + self % curv(self % mi(iw), self % ni(iw))))
+    self % sth_n(:,i) = 0.5 * (self % sth_curv(:,i) + sin(th + self % curv(self % mi(in), self % ni(in))))
+    self % sth_s(:,i) = 0.5 * (self % sth_curv(:,i) + sin(th + self % curv(self % mi(is), self % ni(is))))
   end do
 
 end subroutine initialize_direction_projection
+
+
+pure real function advection_time_step(self, max_cg, dth) result(dt)
+  ! Propagation and great-circle turning draw from the same spectrum.
+  ! Bound their combined outgoing fraction per unit distance, including
+  ! both faces of an axis when the normal velocity changes sign.
+  class(grid_type), intent(in) :: self
+  real, intent(in) :: max_cg, dth
+  real :: spatial, turning, outflow
+  integer :: i
+
+  outflow = 0
+  do i = self % istart, self % iend
+    spatial = self % oneovar(i) * maxval( &
+        max(self % cth_e(:,i), 0.) * self % dye(i) - min(self % cth_w(:,i), 0.) * self % dyw(i) &
+      + max(self % sth_n(:,i), 0.) * self % dxn(i) - min(self % sth_s(:,i), 0.) * self % dxs(i))
+    ! As in refraction_outflow, use the larger of the one-face rate
+    ! and the bound on divergence through both directional faces.
+    turning = hypot(self % kappa_x(i), self % kappa_y(i)) * max(1., 1. / dth)
+    outflow = max(outflow, spatial + turning)
+  end do
+  dt = 0.98 / (max_cg * outflow)
+end function advection_time_step
+
+
+subroutine to_grid_frame(self, u, v, u_grid, v_grid)
+  ! Projects the vectors of eastward and northward components u and v at
+  ! all cells onto the grid x and y axes, which the grid rotation turns from
+  ! east and north: the winds, the currents, and the directions of the
+  ! waves are relative to east, and the advection is along the grid axes.
+  ! They are the same on a lon-lat or Cartesian grid.
+  class(grid_type), intent(in) :: self
+  real, intent(in) :: u(self % imm), v(self % imm)
+  real, intent(out) :: u_grid(self % imm), v_grid(self % imm)
+  call rotate(self % imm, self % cos_curv, self % sin_curv, u, v, u_grid, v_grid)
+end subroutine to_grid_frame
+
+
+subroutine rotate(n, cos_angle, sin_angle, u, v, u_rotated, v_rotated)
+  ! Rotates the vectors (u, v) anti-clockwise by the angles of the given
+  ! cosines and sines; on the GPU in the GPU build.
+  integer, intent(in) :: n
+  real, intent(in) :: cos_angle(n), sin_angle(n), u(n), v(n)
+  real, intent(out) :: u_rotated(n), v_rotated(n)
+  integer :: i
+  !$acc parallel loop
+  do i = 1, n
+    u_rotated(i) = cos_angle(i) * u(i) - sin_angle(i) * v(i)
+    v_rotated(i) = sin_angle(i) * u(i) + cos_angle(i) * v(i)
+  end do
+end subroutine rotate
 
 
 pure function remap_i2mn(self, field_i) result(field_mn)
@@ -1023,6 +1113,7 @@ subroutine finalize(self)
   if (allocated(self % iiw)) deallocate(self % iiw, self % iie, self % iis, self % iin)
   if (allocated(self % i_exchange_indices)) deallocate(self % i_exchange_indices)
   if (allocated(self % mi)) deallocate(self % mi, self % ni)
+  if (allocated(self % cos_curv)) deallocate(self % cos_curv, self % sin_curv)
   if (allocated(self % ii)) deallocate(self % ii)
   if (allocated(self % mask)) deallocate(self % mask)
   if (allocated(self % nproc_out)) deallocate(self % nproc_out)
@@ -1030,6 +1121,7 @@ subroutine finalize(self)
   if (allocated(self % iistart_all)) deallocate(self % iistart_all, self % iiend_all)
   if (allocated(self % cth_curv)) deallocate(self % cth_curv)
   if (allocated(self % sth_curv)) deallocate(self % sth_curv)
+  if (allocated(self % cth_e)) deallocate(self % cth_e, self % cth_w, self % sth_n, self % sth_s)
   if (allocated(self % ar_2d)) deallocate(self % ar_2d)
   if (allocated(self % curv)) deallocate(self % curv)
   if (allocated(self % d_2d)) deallocate(self % d_2d, self % dlon, self % dlat, self % dx_2d, self % dy_2d)
@@ -1038,9 +1130,23 @@ subroutine finalize(self)
   if (allocated(self % ar)) deallocate(self % ar)
   if (allocated(self % d)) deallocate(self % d, self % dx, self % dy)
   if (allocated(self % dxn)) deallocate(self % dxn, self % dxs, self % dyw, self % dye)
+  if (allocated(self % kappa_x)) deallocate(self % kappa_x, self % kappa_y)
   if (allocated(self % oneovar)) deallocate(self % oneovar, self % oneovdx, self % oneovdy)
 
 end subroutine finalize
+
+
+pure elemental real function grid_rotation(lon_w, lat_w, lat_c, lon_e, lat_e) result(res)
+! The angle [rad] of east anti-clockwise from the grid x axis at a cell of
+! latitude lat_c, from the direction of the x grid line between its west
+! and east neighbors at (lon_w, lat_w) and (lon_e, lat_e) [rad], by centered
+! differences in the tangent plane of the cell, along the shorter arc also
+! across the dateline. Zero on a lon-lat grid.
+  real, intent(in) :: lon_w, lat_w, lat_c, lon_e, lat_e
+  real :: dlon
+  dlon = modulo(lon_e - lon_w + pi, twopi) - pi
+  res = -atan2(lat_e - lat_w, dlon * cos(lat_c))
+end function grid_rotation
 
 
 pure elemental real function lon_midpoint(a, b) result(res)

@@ -173,7 +173,11 @@ umwm.write_forcing_dataset("case1/input", winds, rename={"u10": "uw", "v10": "vw
 With `config.grid.gridfromfile` the longitudes and latitudes are read from
 `umwm.grid` (or `umwm.gridtopo`) of the input directory, and with
 `config.grid.topofromfile` the water depth from `umwm.gridtopo`;
-`write_grid(path, lon, lat, depth=None)` writes them.
+`write_grid(path, lon, lat, depth=None)` writes them. The wind and current
+components are eastward and northward on any grid, also one whose axes are
+rotated from east and north, such as the Lambert conformal grids of WRF,
+whose winds are along its grid axes and must be rotated first (see
+[Rotated Grids](../DOCS.md#rotated-grids)).
 
 `write_rankine_forcing` writes hourly files for an idealized, translating
 hurricane vortex, the test case of the model; see `python/examples/rankine.py`.
@@ -229,11 +233,13 @@ the wave partitions, and writes the files (see the
 The [example cases](../examples/README.md) of the repository are idealized
 configurations with constant forcing: fetch-limited and duration-limited
 growth, JONSWAP, a laboratory wave tank, lakes on Titan and Mars, and waves
-over a seamount and through an eddy field, which bring their input files
-(a bathymetry and steady currents) in their `input/` directory. The package
-includes them. Like the `umwm` executable, it reads instead the `examples`
-directory of the current directory, such as the repository, if there is
-one, or the copy of the `examples` directory that `UMWM_EXAMPLES` points to.
+over a seamount and through an eddy field. The
+[great-circle example](../examples/README.md#great-circle-propagation)
+tracks a swell packet from the Indian Ocean toward California. The package
+includes the cases and their input files. Like the `umwm` executable, it
+prefers the `examples` directory of the current directory, such as the
+repository, if there is one, or the copy of the `examples` directory that
+`UMWM_EXAMPLES` points to.
 
 ```python
 umwm.list_cases()                            # [Case(name="fetch-limited", ...), ...]

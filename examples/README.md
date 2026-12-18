@@ -5,10 +5,11 @@ other parameters are constant, and most cases need no input files, and two
 real cases from the ERA5 reanalysis, which prepare their input files from
 it when they run. Each case is a directory with its `main.nml` namelist,
 whose leading comments describe the case, and the `spectrum.nml` points of
-its spectrum output; `cases.txt` lists the cases. The `seamount` and
-`eddy-field` cases bring their input files, a bathymetry and steady
-currents, in their `input/` directory, with the `make_input.py` script that
-writes them.
+its spectrum output; `cases.txt` lists the cases. The `seamount`,
+`eddy-field` and `great-circle-propagation` cases include their bathymetry,
+their steady currents, and the bathymetry of the world ocean and an initial
+swell, respectively, in their `input/` directories. Each includes a
+`make_input.py` script to regenerate its input.
 
 | Case | What it shows | Grid |
 | --- | --- | --- |
@@ -20,6 +21,7 @@ writes them.
 | [`mars-jezero-lake`](mars-jezero-lake/main.nml) | Waves on the ancient lake of Jezero crater, Mars, 5 m/s wind | 40 x 40 km at 1 km, 12 h |
 | [`seamount`](seamount/main.nml) | Waves over a Gaussian seamount, 20 m/s wind | 100 x 160 km at 2.5 km, 12 h |
 | [`eddy-field`](eddy-field/main.nml) | Waves through steady mesoscale eddies, 20 m/s wind | 200 x 300 km at 4 km, 15 h |
+| [`great-circle-propagation`](great-circle-propagation/main.nml) | An 18 s swell packet from the Indian Ocean toward California | 360 x 157 at 1 degree, 15 days |
 | [`era5-helene`](era5-helene/main.nml) | Hurricane Helene in the Gulf of Mexico, from ERA5, with open boundaries | 79 x 57 at 0.25 degrees, 24 h |
 | [`era5-global-1deg`](era5-global-1deg/main.nml) | The global ocean, from ERA5 | 360 x 157 at 1 degree, 24 h |
 | [`era5-global-0.25deg`](era5-global-0.25deg/main.nml) | The global ocean at the resolution of ERA5, about 22 GB of memory | 1440 x 625 at 0.25 degrees, 24 h |
@@ -256,6 +258,53 @@ its `main.nml`, from parameters at its top: the depths and the width of the
 seamount, and the number, sizes, speeds, and random seed of the eddies.
 After changing them, `python make_input.py` in the case directory writes the
 input file again.
+
+## Great-circle propagation
+
+The packet starts at 71°E, 47°S with a heading of 47.5° south of east
+(137.5° clockwise from north). Its variance is Gaussian in great-circle
+distance, with a standard deviation of 300 km and a peak significant wave
+height of 4 m. The ray turns north near 63°S, passes south of New Zealand
+and crosses the Pacific toward California.
+
+The 1° grid is periodic in longitude and spans 78°S to 78°N. Its land
+mask and bathymetry, in `input/umwm.gridtopo`, are those of the world ocean
+in ETOPO1, the 1 arc-minute global relief model of NOAA (Amante and Eakins,
+2009, [doi:10.7289/V5C8276M](https://doi.org/10.7289/V5C8276M)): a cell is
+sea if at least half of it is ocean, at the mean depth of that ocean. The
+ocean is the relief below sea level that is joined to the open ocean, so
+that the Caspian Sea, the lakes, and the dry land below sea level are land,
+as are the ice shelves of Antarctica. Islands smaller than half a cell,
+such as Kerguelen, next to the launch point, and Hawaii, are shoals or open
+water. There is no wind, current, or sea ice. `python make_input.py`
+regenerates the swell, and `python make_input.py ETOPO1_Ice_c_gmt4.grd`
+also the bathymetry, from the ETOPO1 file whose address is in the script.
+
+The model reads the supplied wave partition once. At launch, a single 18 s
+frequency bin and 5° direction bin hold all the variance to single precision.
+The other directions allow the swell to turn as it travels. The other
+two frequencies are diagnostic and remain empty in calm air. The tiny
+nonzero damping and breaking coefficients avoid division by zero.
+
+Run the compiled model from the repository root. It writes gridded
+fields and point spectra every six hours.
+
+```sh
+./umwm examples/great-circle-propagation -o runs/great-circle
+```
+
+The deep-water group speed `g T / (4 π)` is about 14.05 m/s, and the
+analytical ray of an ocean without land travels 18,205 km in the 15 days,
+to 34°N, 122°W. The packet spreads as it travels, and the land takes what
+reaches it: Antarctica the southern flank of the packet, and Australia
+and New Zealand part of the northern one. As a check, the energy center
+reaches about 60°S on day 3, some 310 km north of the ray, and crosses the
+date line shortly after day 6. About 70% of the initial wave action is
+left on day 4 and 49% on day 8, which crosses the Pacific almost whole:
+48% is left on day 12, when the peak significant wave height is about
+0.55 m. The swell reaches North America from day 13. On day 15, the
+significant wave height at the `california` spectrum point, 34°N, 124°W,
+is about 0.54 m, and 29% of the wave action is left in the ocean.
 
 ## ERA5 cases
 

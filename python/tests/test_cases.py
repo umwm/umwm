@@ -7,8 +7,9 @@ import umwm
 from umwm.config import unset_variables
 
 CASES = ["fetch-limited", "duration-limited", "jonswap", "wave-tank", "titan-ontario-lacus", "mars-jezero-lake",
-         "seamount", "eddy-field", "era5-helene", "era5-global-1deg", "era5-global-0.25deg"]
-WITH_INPUTS = {"seamount": ["umwm.gridtopo"], "eddy-field": ["umwmin.nc"]}
+         "seamount", "eddy-field", "great-circle-propagation", "era5-helene", "era5-global-1deg", "era5-global-0.25deg"]
+WITH_INPUTS = {"seamount": ["umwm.gridtopo"], "eddy-field": ["umwmin.nc"],
+               "great-circle-propagation": ["umwm.gridtopo", "umwmin.nc"]}
 
 
 def test_list_cases(repo_root, tmp_path, monkeypatch):
@@ -157,13 +158,35 @@ def test_case_runs(library, tmp_path, name):
         domain.advance()
         swh = domain.grid_field("swh")
         sea = domain.grid_field("seamask") == 1
-        # the sea ice of the real cases stops the waves
-        assert np.all(np.isfinite(swh[sea])) and (np.nanmin(swh) > 0 or domain.config.forcing.seaice)
-        assert np.nanmin(swh) >= 0
+        spectra = domain.spectrum_output()
+        assert np.all(np.isfinite(swh[sea])) and np.nanmin(swh) >= 0
+        if name == "great-circle-propagation":
+            # The world ocean of ETOPO1, not an aquaplanet: Australia and
+            # Antarctica are land, and the launch cell is in deep water.
+            lon, lat, depth = (domain.grid_field(field) for field in ("lon", "lat", "depth"))
+            assert 0.6 < sea.mean() < 0.75
+            assert not sea[(lon == 135) & (lat == -25)] and not sea[(lon == 90) & (lat == -75)]
+            assert sea[(lon == 71) & (lat == -47)] and 1000 < depth[(lon == 71) & (lat == -47)] < 2000
+            assert 5000 < depth[sea].max() < 11000
+            # A calm ocean outside the packet. In six hours its peak
+            # moves southeast from the launch cell at 71E, 47S.
+            y, x = np.unravel_index(np.nanargmax(swh), swh.shape)
+            assert 0 < swh[y, x] < 4
+            assert domain.grid_field("lon")[y, x] > 71 and domain.grid_field("lat")[y, x] < -47
+            launch = spectra["launch"]
+            spectrum = launch.F.isel(time=0).values
+            direction, frequency = np.unravel_index(spectrum.argmax(), spectrum.shape)
+            assert np.isclose(np.rad2deg(launch.direction.values[direction]), -47.5)
+            assert np.isclose(launch.frequency.values[frequency], 1 / 18)
+            assert spectrum.max() > 0
+            np.testing.assert_allclose(spectrum.sum(dtype=float), spectrum.max(), rtol=1e-6)
+        else:
+            # The sea ice of the real cases stops the waves.
+            assert np.nanmin(swh) > 0 or domain.config.forcing.seaice
         assert domain.namelist_path.read_text(encoding="utf-8") == case.namelist.read_text(encoding="utf-8")
         assert (domain.output_dir / "umwmout_spectrum.nml").read_text(encoding="utf-8").split() == \
             (case.directory / "spectrum.nml").read_text(encoding="utf-8").split()
-        assert set(domain.spectrum_output()) == {point.name for point in domain.config.spectrum_points}
+        assert set(spectra) == {point.name for point in domain.config.spectrum_points}
         assert umwm.output_files(domain.output_dir)
     assert sorted(path.relative_to(case.directory) for path in case.directory.rglob("*")) == before
 

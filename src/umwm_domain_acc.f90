@@ -12,7 +12,8 @@ submodule (umwm_domain) umwm_domain_acc
 
   use, intrinsic :: iso_c_binding, only: c_f_pointer, c_loc, c_ptr, c_size_t
   use umwm_advection, only: current_rotation_rate, depth_rotation_rate, frequency_outflow, &
-                            frequency_rate, propagation_flux, refraction_outflow, upstream_flux
+                            frequency_rate, great_circle_rotation_rate, propagation_flux, &
+                            refraction_outflow, upstream_flux
   use umwm_physics, only: equilibrium_bin, integrate_bin, source_rate
   use umwm_source_functions, only: power_bin, power_threshold, s_ice_bin, &
                                    sds_coefficient_bin, sin_d12_bin, snl_d12_bin, snl_gain
@@ -105,8 +106,10 @@ contains
 
     ! Sin, Snl, and the diagnostic range of Sds are kept for output only, and
     ! the current velocity gradients are updated for varying currents or
-    ! first step.
+    ! first step. These type-bound calls pass only the domain: nvfortran 26.9
+    ! leaves out further arguments of a type-bound call in this submodule.
     store = self % first .or. self % sumt >= config % dtg
+    call self % project_currents()
     if (config % currents .or. self % first) call self % update_current_gradients()
 
     ! check if currents are non-zero:
@@ -134,9 +137,11 @@ contains
 
     call advect_acc(om, pm, i1, i2, h1, h2, imm, currents, self % dts, self % dth, &
                     real(self % spectrum % dlnf), self % e, self % ef, self % oc, &
-                    forcing % fice, config % fice_uth, forcing % uc, forcing % vc, grid % ie, &
+                    forcing % fice, config % fice_uth, self % uc_grid, self % vc_grid, grid % ie, &
                     grid % iw, grid % in, grid % is, grid % iie, grid % iiw, grid % iin, &
                     grid % iis, grid % dxn, grid % dxs, grid % dye, grid % dyw, grid % oneovar, &
+                    grid % kappa_x, grid % kappa_y, &
+                    grid % cth_e, grid % cth_w, grid % sth_n, grid % sth_s, &
                     grid % cth_curv, grid % sth_curv, self % cg0, self % kovcg, self % invcp0, &
                     self % cgdlncp_dx, self % cgdlncp_dy, self % du_dx, self % du_dy, &
                     self % dv_dx, self % dv_dy)
@@ -507,12 +512,14 @@ contains
 
   subroutine advect_acc(om, pm, i1, i2, h1, h2, imm, currents, dts, dth, dlnf, e, ef, oc, &
                         fice, fice_uth, uc, vc, east, west, north, south, iie, iiw, iin, iis, &
-                        dxn, dxs, dye, dyw, oneovar, cth, sth, cg0, kovcg, invcp0, cgdlncp_dx, &
-                        cgdlncp_dy, du_dx, du_dy, dv_dx, dv_dy)
+                        dxn, dxs, dye, dyw, oneovar, kappa_x, kappa_y, cth_e, cth_w, sth_n, sth_s, &
+                        cth, sth, cg0, kovcg, &
+                        invcp0, cgdlncp_dx, cgdlncp_dy, du_dx, du_dy, dv_dx, dv_dy)
     ! Propagates and refracts the spectrum e at all cells, and with currents
     ! shifts it in frequency, conserving the wave action, and integrates
     ! into ef, as advect_column. The neighbors east, west, north, and south
     ! are indices in the tile and halo, and iie, iiw, iin, iis true indices.
+    ! The currents uc and vc are along the grid axes.
     integer, intent(in) :: om, pm, i1, i2, h1, h2, imm
     logical, intent(in) :: currents
     real, intent(in) :: dts, dth, dlnf
@@ -522,7 +529,9 @@ contains
     real, intent(in) :: fice(imm), fice_uth, uc(imm), vc(imm)
     integer, intent(in), dimension(imm) :: east, west, north, south, iie, iiw, iin, iis
     real, intent(in), dimension(i1:i2) :: dxn, dxs, dye, dyw, oneovar, du_dx, du_dy, dv_dx, dv_dy
-    real, intent(in) :: cth(pm,i1:i2), sth(pm,i1:i2) ! ray directions adjusted for grid curvature
+    real, intent(in), dimension(i1:i2) :: kappa_x, kappa_y ! geodesic curvature of the parallels
+    real, intent(in), dimension(pm,i1:i2) :: cth_e, cth_w, sth_n, sth_s
+    real, intent(in) :: cth(pm,i1:i2), sth(pm,i1:i2) ! ray directions in the grid frame
     real, intent(in), dimension(om,h1:h2) :: cg0, kovcg
     real, intent(in), dimension(om,i1:i2) :: invcp0, cgdlncp_dx, cgdlncp_dy
 
@@ -532,7 +541,7 @@ contains
     real :: uc_e, uc_w, vc_n, vc_s, feup, fedn, fwup, fwdn, fnup, fndn, fsup, fsdn, f_out
     real :: rate_minus, rate, rate_plus, a_minus, a_plus, inv_kovcg, re, rw, rn, rs
     real :: rot_minus, rot, rot_plus
-    real :: ax_out, ax_in, e_x, ay_out, ay_in, e_y, efop, prev, cur, next, first
+    real :: ae, aw, an, as, efop, prev, cur, next, first
     integer :: i, o, p, n, no, nt, ne, nw, nn, ns, pl, pr, nsub_r, nsub_f
     logical :: shift
 
@@ -582,6 +591,7 @@ contains
         !$acc loop vector reduction(max:outflow_r)
         do o = 1, no
           outflow_r = max(outflow_r, refraction_outflow(cgdlncp_dx(o,i), cgdlncp_dy(o,i), &
+                                                        cg0(o,i), kappa_x(i), kappa_y(i), &
                                                         du_dx(i), du_dy(i), dv_dx(i), &
                                                         dv_dy(i), dth))
         end do
@@ -607,7 +617,7 @@ contains
         ! propagation (see propagation), and the refraction and frequency
         ! shift in a single substep, for each spectral bin
         !$acc loop vector collapse(2) &
-        !$acc   private(inv_kovcg, re, rw, rn, rs, ax_out, ax_in, e_x, ay_out, ay_in, e_y, efop, &
+        !$acc   private(inv_kovcg, re, rw, rn, rs, ae, aw, an, as, efop, &
         !$acc           pl, pr, rot_minus, rot, rot_plus, rate_minus, rate, rate_plus, a_minus, &
         !$acc           a_plus)
         do p = 1, pm
@@ -620,28 +630,16 @@ contains
             rn = kovcg(o,nn) * inv_kovcg
             rs = kovcg(o,ns) * inv_kovcg
 
-            ! out through the downstream edges in x and y, in through the upstream ones
-            if (cth(p,i) >= 0) then
-              ax_out = (cg0(o,i) + cg0(o,ne)) * dye(i)
-              ax_in = (cg0(o,i) + cg0(o,nw)) * dyw(i) * rw
-              e_x = e(o,p,nw)
-            else
-              ax_out = (cg0(o,i) + cg0(o,nw)) * dyw(i)
-              ax_in = (cg0(o,i) + cg0(o,ne)) * dye(i) * re
-              e_x = e(o,p,ne)
-            end if
-            if (sth(p,i) >= 0) then
-              ay_out = (cg0(o,i) + cg0(o,nn)) * dxn(i)
-              ay_in = (cg0(o,i) + cg0(o,ns)) * dxs(i) * rs
-              e_y = e(o,p,ns)
-            else
-              ay_out = (cg0(o,i) + cg0(o,ns)) * dxs(i)
-              ay_in = (cg0(o,i) + cg0(o,nn)) * dxn(i) * rn
-              e_y = e(o,p,nn)
-            end if
-            efop = ef(o,p,i) - dt_over_area * propagation_flux(2 * abs(cth(p,i)), ax_out, ax_in, &
-                                                               e_x, 2 * abs(sth(p,i)), ay_out, &
-                                                               ay_in, e_y, e(o,p,i))
+            ! One upwind flux per face, as in propagation.
+            ae = (cg0(o,i) + cg0(o,ne)) * dye(i)
+            aw = (cg0(o,i) + cg0(o,nw)) * dyw(i)
+            an = (cg0(o,i) + cg0(o,nn)) * dxn(i)
+            as = (cg0(o,i) + cg0(o,ns)) * dxs(i)
+            efop = ef(o,p,i) - 2 * dt_over_area * ( &
+                propagation_flux(cth_e(p,i), ae, ae * re, e(o,p,i), e(o,p,ne)) &
+              + propagation_flux(-cth_w(p,i), aw, aw * rw, e(o,p,i), e(o,p,nw)) &
+              + propagation_flux(sth_n(p,i), an, an * rn, e(o,p,i), e(o,p,nn)) &
+              + propagation_flux(-sth_s(p,i), as, as * rs, e(o,p,i), e(o,p,ns)))
             if (currents) &
               efop = efop - dt_over_area * (f_out * e(o,p,i) + fedn * re * e(o,p,ne) &
                                             - fwup * rw * e(o,p,nw) + fndn * rn * e(o,p,nn) &
@@ -655,10 +653,15 @@ contains
               if (pr < 1) pr = pm
               rot_minus = depth_rotation_rate(cgdlncp_dx(o,i), cgdlncp_dy(o,i), cth(pr,i), &
                                               sth(pr,i)) &
+                + great_circle_rotation_rate(cg0(o,i), kappa_x(i), kappa_y(i), cth(pr,i), &
+                                             sth(pr,i)) &
                 + current_rotation_rate(du_dx(i), du_dy(i), dv_dx(i), dv_dy(i), cth(pr,i), sth(pr,i))
               rot = depth_rotation_rate(cgdlncp_dx(o,i), cgdlncp_dy(o,i), cth(p,i), sth(p,i)) &
+                + great_circle_rotation_rate(cg0(o,i), kappa_x(i), kappa_y(i), cth(p,i), sth(p,i)) &
                 + current_rotation_rate(du_dx(i), du_dy(i), dv_dx(i), dv_dy(i), cth(p,i), sth(p,i))
               rot_plus = depth_rotation_rate(cgdlncp_dx(o,i), cgdlncp_dy(o,i), cth(pl,i), &
+                                             sth(pl,i)) &
+                + great_circle_rotation_rate(cg0(o,i), kappa_x(i), kappa_y(i), cth(pl,i), &
                                              sth(pl,i)) &
                 + current_rotation_rate(du_dx(i), du_dy(i), dv_dx(i), dv_dy(i), cth(pl,i), sth(pl,i))
               efop = efop - dt_over_dth * upstream_flux(rot_minus, rot, rot_plus, &
@@ -719,11 +722,17 @@ contains
                 if (pr < 1) pr = pm
                 rot_minus = depth_rotation_rate(cgdlncp_dx(o,i), cgdlncp_dy(o,i), cth(pr,i), &
                                                 sth(pr,i)) &
+                  + great_circle_rotation_rate(cg0(o,i), kappa_x(i), kappa_y(i), cth(pr,i), &
+                                               sth(pr,i)) &
                   + current_rotation_rate(du_dx(i), du_dy(i), dv_dx(i), dv_dy(i), cth(pr,i), &
                                           sth(pr,i))
                 rot = depth_rotation_rate(cgdlncp_dx(o,i), cgdlncp_dy(o,i), cth(p,i), sth(p,i)) &
+                  + great_circle_rotation_rate(cg0(o,i), kappa_x(i), kappa_y(i), cth(p,i), &
+                                               sth(p,i)) &
                   + current_rotation_rate(du_dx(i), du_dy(i), dv_dx(i), dv_dy(i), cth(p,i), sth(p,i))
                 rot_plus = depth_rotation_rate(cgdlncp_dx(o,i), cgdlncp_dy(o,i), cth(pl,i), &
+                                               sth(pl,i)) &
+                  + great_circle_rotation_rate(cg0(o,i), kappa_x(i), kappa_y(i), cth(pl,i), &
                                                sth(pl,i)) &
                   + current_rotation_rate(du_dx(i), du_dy(i), dv_dx(i), dv_dy(i), cth(pl,i), &
                                           sth(pl,i))

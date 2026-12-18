@@ -9,15 +9,15 @@ module umwm_advection
 
   private
   public :: current_rotation_rate, depth_rotation_rate, frequency_outflow, frequency_rate, &
-            frequency_shift, propagation, propagation_flux, refraction, refraction_outflow, &
-            upstream_flux
+            frequency_shift, great_circle_rotation_rate, propagation, propagation_flux, &
+            refraction, refraction_outflow, upstream_flux
 
 contains
 
   pure subroutine propagation(nf, nd, oc, e, e_e, e_w, e_n, e_s, cg, cg_e, cg_w, cg_n, cg_s, &
                               kovcg, kovcg_e, kovcg_w, kovcg_n, kovcg_s, &
-                              cth, sth, dxn, dxs, dye, dyw, currents, uc_e, uc_w, vc_n, vc_s, &
-                              dt_over_area, ef)
+                              cth_e, cth_w, sth_n, sth_s, dxn, dxs, dye, dyw, currents, &
+                              uc_e, uc_w, vc_n, vc_s, dt_over_area, ef)
     ! Advects the wave action of a cell with neighbors to the east, west,
     ! north, and south (e_e, e_w, e_n, e_s) by the group velocity and,
     ! if currents is .true., by the ocean currents, and integrates the change
@@ -28,7 +28,7 @@ contains
     real, intent(in) :: e(nf,nd), e_e(nf,nd), e_w(nf,nd), e_n(nf,nd), e_s(nf,nd)
     real, intent(in) :: cg(nf), cg_e(nf), cg_w(nf), cg_n(nf), cg_s(nf) ! group speed
     real, intent(in) :: kovcg(nf), kovcg_e(nf), kovcg_w(nf), kovcg_n(nf), kovcg_s(nf) ! k/cg
-    real, intent(in) :: cth(nd), sth(nd) ! ray directions adjusted for grid curvature
+    real, intent(in) :: cth_e(nd), cth_w(nd), sth_n(nd), sth_s(nd) ! projections at faces
     real, intent(in) :: dxn, dxs, dye, dyw ! cell edge lengths
     logical, intent(in) :: currents
     real, intent(in) :: uc_e, uc_w, vc_n, vc_s ! double current speed at cell edges
@@ -42,7 +42,7 @@ contains
     real :: fe_in(nf), fw_in(nf), fn_in(nf), fs_in(nf) ! into the cell by the currents
     real :: feup, fedn, fwup, fwdn, fnup, fndn, fsup, fsdn, f_out
 
-    ! The double group velocity at the east cell edge is (cg + cg_e) * cth,
+    ! The double group velocity at the east cell edge is (cg + cg_e) * cth_e,
     ! and so on.
     ae = (cg + cg_e) * dye
     aw = (cg + cg_w) * dyw
@@ -61,27 +61,15 @@ contains
     an_in(1:oc) = an(1:oc) * rn(1:oc)
     as_in(1:oc) = as(1:oc) * rs(1:oc)
 
-    ! Group speed is positive, so in each direction the action flows out
-    ! through the downstream edges in x and y, and in through the upstream
-    ! ones, given by the signs of cth and sth alone.
+    ! The two faces of an axis can have different upwind directions.
     do p = 1, nd
-      if (cth(p) >= 0) then
-        if (sth(p) >= 0) then
-          call propagate_direction(oc, 2 * abs(cth(p)), ae, aw_in, e_w(:,p), &
-                                   2 * abs(sth(p)), an, as_in, e_s(:,p), e(:,p), dt_over_area, ef(:,p))
-        else
-          call propagate_direction(oc, 2 * abs(cth(p)), ae, aw_in, e_w(:,p), &
-                                   2 * abs(sth(p)), as, an_in, e_n(:,p), e(:,p), dt_over_area, ef(:,p))
-        end if
-      else
-        if (sth(p) >= 0) then
-          call propagate_direction(oc, 2 * abs(cth(p)), aw, ae_in, e_e(:,p), &
-                                   2 * abs(sth(p)), an, as_in, e_s(:,p), e(:,p), dt_over_area, ef(:,p))
-        else
-          call propagate_direction(oc, 2 * abs(cth(p)), aw, ae_in, e_e(:,p), &
-                                   2 * abs(sth(p)), as, an_in, e_n(:,p), e(:,p), dt_over_area, ef(:,p))
-        end if
-      end if
+      do o = 1, oc
+        ef(o,p) = ef(o,p) - 2 * dt_over_area * ( &
+            propagation_flux(cth_e(p), ae(o), ae_in(o), e(o,p), e_e(o,p)) &
+          + propagation_flux(-cth_w(p), aw(o), aw_in(o), e(o,p), e_w(o,p)) &
+          + propagation_flux(sth_n(p), an(o), an_in(o), e(o,p), e_n(o,p)) &
+          + propagation_flux(-sth_s(p), as(o), as_in(o), e(o,p), e_s(o,p)))
+      end do
     end do
 
     if (.not. currents) return
@@ -112,32 +100,17 @@ contains
   end subroutine propagation
 
 
-  pure subroutine propagate_direction(oc, cx, ax_out, ax_in, e_x, cy, ay_out, ay_in, e_y, &
-                                      e, dt_over_area, ef)
-    ! Integrates into ef the action of one direction flowing out of a cell
-    ! through its downstream edges in x and y, and in from its upstream
-    ! neighbors in x and y, with spectra e_x and e_y; cx and cy are twice
-    ! the absolute direction cosines, and the a are the double group speed
-    ! times the edge length, for the inflows scaled by the ratio of k/cg.
-    integer, intent(in) :: oc
-    real, intent(in) :: cx, ax_out(*), ax_in(*), e_x(*), cy, ay_out(*), ay_in(*), e_y(*)
-    real, intent(in) :: e(*), dt_over_area
-    real, intent(inout) :: ef(*)
-    integer :: o
-    do o = 1, oc
-      ef(o) = ef(o) - dt_over_area * propagation_flux(cx, ax_out(o), ax_in(o), e_x(o), &
-                                                      cy, ay_out(o), ay_in(o), e_y(o), e(o))
-    end do
-  end subroutine propagate_direction
-
-
-  pure elemental real function propagation_flux(cx, ax_out, ax_in, e_x, cy, ay_out, ay_in, &
-                                                e_y, e) result(res)
-    ! Net outflow of the action of one spectral bin through the cell edges
-    ! in x and y, times 4 (see propagate_direction).
+  pure elemental real function propagation_flux(normal, a_out, a_in, e, e_neighbor) result(res)
+    ! Twice the outward flux through one face. The projection on the
+    ! outward normal changes sign across the face. a_out is twice the
+    ! face group speed times its length, a_in includes the k/cg ratio.
     !$acc routine seq
-    real, intent(in) :: cx, ax_out, ax_in, e_x, cy, ay_out, ay_in, e_y, e
-    res = cx * (ax_out * e - ax_in * e_x) + cy * (ay_out * e - ay_in * e_y)
+    real, intent(in) :: normal, a_out, a_in, e, e_neighbor
+    if (normal >= 0) then
+      res = normal * a_out * e
+    else
+      res = normal * a_in * e_neighbor
+    end if
   end function propagation_flux
 
 
@@ -154,6 +127,22 @@ contains
   end function depth_rotation_rate
 
 
+  pure real function great_circle_rotation_rate(cg, kappa_x, kappa_y, cth, sth) result(res)
+    ! Rate of anti-clockwise rotation [rad/s] of the direction, relative to
+    ! east, of waves that travel along great circles at the group speed cg,
+    ! -(cg/R) tan(lat) cos(th), for the direction (cth, sth) in the grid
+    ! frame and the geodesic curvature of the parallels, tan(lat)/R, along
+    ! the grid x and y axes, kappa_x and kappa_y [1/m]. The waves along the
+    ! parallels turn toward the equator, and those along the meridians do
+    ! not turn.
+    !$acc routine seq
+    real, intent(in) :: cg ! group speed
+    real, intent(in) :: kappa_x, kappa_y ! geodesic curvature of the parallels
+    real, intent(in) :: cth, sth ! cos(th), sin(th)
+    res = -cg * (kappa_x * cth + kappa_y * sth)
+  end function great_circle_rotation_rate
+
+
   pure real function current_rotation_rate(du_dx, du_dy, dv_dx, dv_dy, cth, sth) result(res)
     ! Rate of anti-clockwise rotation [rad/s] of the wavenumber direction th
     ! due to current-induced refraction, -(k/|k|).dU/dn, from dk/dt = -grad(k.U),
@@ -167,15 +156,19 @@ contains
   end function current_rotation_rate
 
 
-  pure subroutine refraction(nf, nd, no, e, cgdlncp_dx, cgdlncp_dy, du_dx, du_dy, dv_dx, dv_dy, &
-                             cth, sth, dt, dth, ef)
+  pure subroutine refraction(nf, nd, no, e, cg, cgdlncp_dx, cgdlncp_dy, kappa_x, kappa_y, &
+                             du_dx, du_dy, dv_dx, dv_dy, cth, sth, dt, dth, ef)
     ! Advects the spectrum e of a cell in directional space for frequencies
-    ! 1:no over the time step dt and integrates the change into ef. The
-    ! time step is split into as many equal substeps as the upstream scheme
-    ! needs in this cell to stay stable and positive.
+    ! 1:no over the time step dt and integrates the change into ef: the
+    ! rotation by the depth and the current, and that of the great circles
+    ! relative to east. The time step is split into as many equal
+    ! substeps as the upstream scheme needs in this cell to stay stable and
+    ! positive.
     integer, intent(in) :: nf, nd, no
     real, intent(in) :: e(nf,nd)
+    real, intent(in) :: cg(nf) ! group speed
     real, intent(in) :: cgdlncp_dx(nf), cgdlncp_dy(nf) ! (cg/cp) grad(cp)
+    real, intent(in) :: kappa_x, kappa_y ! geodesic curvature of the parallels
     real, intent(in) :: du_dx, du_dy, dv_dx, dv_dy ! current velocity gradient
     real, intent(in) :: cth(nd), sth(nd) ! ray directions in the grid frame
     real, intent(in) :: dt, dth
@@ -189,7 +182,8 @@ contains
     do p = 1, nd
       rot_current = current_rotation_rate(du_dx, du_dy, dv_dx, dv_dy, cth(p), sth(p))
       do o = 1, no
-        rot(o,p) = depth_rotation_rate(cgdlncp_dx(o), cgdlncp_dy(o), cth(p), sth(p)) + rot_current
+        rot(o,p) = depth_rotation_rate(cgdlncp_dx(o), cgdlncp_dy(o), cth(p), sth(p)) &
+                 + great_circle_rotation_rate(cg(o), kappa_x, kappa_y, cth(p), sth(p)) + rot_current
       end do
     end do
     rot(:,0) = rot(:,nd)
@@ -197,8 +191,9 @@ contains
 
     outflow = 0
     do o = 1, no
-      outflow = max(outflow, refraction_outflow(cgdlncp_dx(o), cgdlncp_dy(o), &
-                                                du_dx, du_dy, dv_dx, dv_dy, dth))
+      outflow = max(outflow, refraction_outflow(cgdlncp_dx(o), cgdlncp_dy(o), cg(o), &
+                                                kappa_x, kappa_y, du_dx, du_dy, dv_dx, dv_dy, &
+                                                dth))
     end do
     nsub = max(1, ceiling(dt * outflow / dth))
 
@@ -217,24 +212,29 @@ contains
   end subroutine refraction
 
 
-  pure elemental real function refraction_outflow(cgdlncp_dx, cgdlncp_dy, du_dx, du_dy, &
-                                                  dv_dx, dv_dy, dth) result(res)
+  pure elemental real function refraction_outflow(cgdlncp_dx, cgdlncp_dy, cg, kappa_x, kappa_y, &
+                                                  du_dx, du_dy, dv_dx, dv_dy, dth) result(res)
     ! Largest rate [1/s] at which a directional bin of one frequency loses
     ! its action by refraction, which limits the substep of the upstream
     ! scheme: the scheme is stable and positive if the fraction of a bin that
     ! leaves it through both faces in a substep does not exceed 1. Over
-    ! direction, the rotation rate is a sinusoid in th from the depth, of
-    ! amplitude rot_depth, plus half the vorticity, plus a sinusoid in 2 th
-    ! from the strain of the current, of amplitude rot_strain. Per unit time,
-    ! a bin loses at most the largest rotation rate through one face, and,
-    ! where the rotation diverges, at most dth times the largest derivative
-    ! of the rotation rate over th through both faces.
+    ! direction, the rotation rate is a sinusoid in th from the depth and the
+    ! great circles, of amplitude rot_depth, plus half the vorticity, plus a
+    ! sinusoid in 2 th from the strain of the current, of amplitude
+    ! rot_strain. Per unit time, a bin loses at most the largest rotation
+    ! rate through one face, and, where the rotation diverges, at most dth
+    ! times the largest derivative of the rotation rate over th through both
+    ! faces.
     !$acc routine seq
     real, intent(in) :: cgdlncp_dx, cgdlncp_dy ! (cg/cp) grad(cp)
+    real, intent(in) :: cg ! group speed
+    real, intent(in) :: kappa_x, kappa_y ! geodesic curvature of the parallels
     real, intent(in) :: du_dx, du_dy, dv_dx, dv_dy ! current velocity gradient
     real, intent(in) :: dth
     real :: rot_depth, rot_vorticity, rot_strain
-    rot_depth = sqrt(cgdlncp_dx**2 + cgdlncp_dy**2)
+    ! the great circles turn as the depth would with (cg/cp) grad(cp) of
+    ! (-cg kappa_y, cg kappa_x)
+    rot_depth = sqrt((cgdlncp_dx - cg * kappa_y)**2 + (cgdlncp_dy + cg * kappa_x)**2)
     rot_vorticity = 0.5 * abs(dv_dx - du_dy)
     rot_strain = 0.5 * sqrt((du_dx - dv_dy)**2 + (dv_dx + du_dy)**2)
     res = max(rot_depth + rot_vorticity + rot_strain, dth * (rot_depth + 2 * rot_strain))

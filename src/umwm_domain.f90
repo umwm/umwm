@@ -83,7 +83,8 @@ module umwm_domain
     integer, allocatable :: oc(:)            ! highest prognostic frequency bin
     real, allocatable :: shelt(:), physics_time_step(:), psim(:)
 
-    ! current velocity gradient, for refraction
+    ! current velocity along the grid axes and its gradient, for advection
+    real, allocatable :: uc_grid(:), vc_grid(:)
     real, allocatable :: du_dx(:), du_dy(:), dv_dx(:), dv_dy(:)
 
     ! pipelining of integration and advection over cells
@@ -143,6 +144,7 @@ module umwm_domain
     procedure, private :: wind_input
     procedure, private :: integrate_column
     procedure, private :: advect_column
+    procedure, private :: project_currents
     procedure, private :: update_current_gradients
     procedure, private :: wind_stress
     procedure :: output_grid_nc
@@ -196,8 +198,8 @@ contains
     ! Reads the configuration from the namelist file at path, and
     ! constructs the grids, forcing, and the initial wave state.
     ! If stat is present, it is set to 0 on success and to 1 if the
-    ! configuration is invalid, in which case the domain is left
-    ! uninitialized; otherwise an invalid configuration stops the program.
+    ! configuration is invalid or the grid has an active geographic pole.
+    ! Without stat either error stops the program.
     ! The input files are read from input_dir, input/ by default, and the
     ! output and restart files are written to output_dir, the current
     ! directory by default, which must exist; restart files are read from
@@ -214,7 +216,6 @@ contains
       if (present(stat)) stat = 1
       return
     end if
-    if (present(stat)) stat = 0
 
     associate(config => self % config, grid => self % grid)
 
@@ -224,7 +225,10 @@ contains
     self % spectrum = spectrum_type(config % om, config % pm, &
       real(config % fmin, rk), real(config % fmax, rk))
 
-    call grid % initialize(config)
+    call grid % initialize(config, stat)
+    if (present(stat)) then
+      if (stat /= 0) return
+    end if
     call grid % print_diagnostics()
     call grid % initialize_direction_projection(self % spectrum)
     call self % forcing % initialize(config, grid)
@@ -275,6 +279,7 @@ contains
     allocate(self % oc(is:ie), source=0)
     allocate(self % prescribed(is:ie), source=.false.)
     allocate(self % psim(self % grid % imm), source=0.)
+    allocate(self % uc_grid(self % grid % imm), self % vc_grid(self % grid % imm), source=0.)
 
     allocate(self % shelt(is:ie), self % physics_time_step(is:ie), &
              self % du_dx(is:ie), self % du_dy(is:ie), self % dv_dx(is:ie), self % dv_dy(is:ie), &
@@ -322,7 +327,7 @@ contains
     class(domain_type), intent(inout) :: self
 
     real, allocatable :: kd(:,:), l2(:,:), dwn(:,:)
-    real :: dlnf, cfllim, mindelx
+    real :: dlnf, cfllim, mindelx, max_cg
     integer :: i, o
 #ifdef MPI
     integer :: n, ierr
@@ -458,7 +463,13 @@ contains
     end do
 
     mindelx = min(minval(grid % dx_2d, grid % mask == 1), minval(grid % dy_2d, grid % mask == 1))
-    self % dtamin = 0.98 * cfllim * mindelx / maxval(cg0(:,is:ie))
+    ! A face can border a faster cell on a different tile. The time step
+    ! itself is reduced over the tiles in step.
+    max_cg = maxval(cg0(:,is:ie))
+#ifdef MPI
+    call mpi_allreduce(MPI_IN_PLACE, max_cg, 1, MPI_REAL, MPI_MAX, MPI_COMM_WORLD, ierr)
+#endif
+    self % dtamin = min(0.98 * cfllim * mindelx / max_cg, grid % advection_time_step(max_cg, self % dth))
 
     ! if sea ice from file, update the fice field
     if (config % seaice) forcing % fice = grid % remap_mn2i(forcing % ficef)
@@ -887,6 +898,7 @@ contains
     store = self % first .or. self % sumt >= config % dtg
     update_gradients = config % currents .or. self % first
 #endif
+    call self % project_currents()
     if (update_gradients) call self % update_current_gradients()
 
     ! check if currents are non-zero:
@@ -1073,7 +1085,7 @@ contains
     associate(config => self % config, grid => self % grid, &
               om => self % spectrum % num_frequencies, pm => self % spectrum % num_directions, &
               e => self % e, ef => self % ef, cg0 => self % cg0, kovcg => self % kovcg, &
-              uc => self % forcing % uc, vc => self % forcing % vc, &
+              uc => self % uc_grid, vc => self % vc_grid, & ! along the grid axes
               ie => self % grid % ie(i), iw => self % grid % iw(i), &
               in => self % grid % in(i), is => self % grid % is(i))
 
@@ -1084,8 +1096,8 @@ contains
       call propagation(om, pm, self % oc(i), e(:,:,i), e(:,:,ie), e(:,:,iw), e(:,:,in), &
                        e(:,:,is), cg0(:,i), cg0(:,ie), cg0(:,iw), cg0(:,in), cg0(:,is), &
                        kovcg(:,i), kovcg(:,ie), kovcg(:,iw), kovcg(:,in), kovcg(:,is), &
-                       grid % cth_curv(:,i), grid % sth_curv(:,i), grid % dxn(i), grid % dxs(i), &
-                       grid % dye(i), grid % dyw(i), currents, &
+                       grid % cth_e(:,i), grid % cth_w(:,i), grid % sth_n(:,i), grid % sth_s(:,i), &
+                       grid % dxn(i), grid % dxs(i), grid % dye(i), grid % dyw(i), currents, &
                        uc(i) + uc(grid % iie(i)), uc(i) + uc(grid % iiw(i)), &
                        vc(i) + vc(grid % iin(i)), vc(i) + vc(grid % iis(i)), &
                        0.25 * self % dts * grid % oneovar(i), ef(:,:,i))
@@ -1094,8 +1106,9 @@ contains
       ! in coupled mode, refraction and the frequency shift act on the
       ! propagated spectrum
       e_propagated = ef(:,:,i)
-      call refraction(om, pm, self % oc(i), e_propagated, &
+      call refraction(om, pm, self % oc(i), e_propagated, cg0(:,i), &
                       self % cgdlncp_dx(:,i), self % cgdlncp_dy(:,i), &
+                      grid % kappa_x(i), grid % kappa_y(i), &
                       self % du_dx(i), self % du_dy(i), self % dv_dx(i), self % dv_dy(i), &
                       grid % cth_curv(:,i), grid % sth_curv(:,i), self % dts, self % dth, &
                       ef(:,:,i))
@@ -1107,8 +1120,9 @@ contains
                              grid % cth_curv(:,i), grid % sth_curv(:,i), self % dts, &
                              real(self % spectrum % dlnf), ef(:,:,i))
 #else
-      call refraction(om, pm, self % oc(i), e(:,:,i), &
+      call refraction(om, pm, self % oc(i), e(:,:,i), cg0(:,i), &
                       self % cgdlncp_dx(:,i), self % cgdlncp_dy(:,i), &
+                      grid % kappa_x(i), grid % kappa_y(i), &
                       self % du_dx(i), self % du_dy(i), self % dv_dx(i), self % dv_dy(i), &
                       grid % cth_curv(:,i), grid % sth_curv(:,i), self % dts, self % dth, &
                       ef(:,:,i))
@@ -1130,13 +1144,23 @@ contains
   end subroutine advect_column
 
 
+  subroutine project_currents(self)
+    ! Projects the current of the forcing, of eastward and northward
+    ! components, onto the grid axes for the advection.
+    class(domain_type), intent(inout) :: self
+    call self % grid % to_grid_frame(self % forcing % uc, self % forcing % vc, &
+                                     self % uc_grid, self % vc_grid)
+  end subroutine project_currents
+
+
   subroutine update_current_gradients(self)
-    ! Updates the current velocity gradient for the current-induced
-    ! refraction and frequency shift, over the sea neighbors of each cell.
+    ! Updates the gradients of the current along the grid axes for the
+    ! current-induced refraction and frequency shift, over the sea neighbors
+    ! of each cell.
     class(domain_type), intent(inout) :: self
     associate(grid => self % grid)
     call current_gradients(grid % istart, grid % iend, grid % im, grid % imm, &
-                           self % forcing % uc, self % forcing % vc, grid % iie, grid % iiw, &
+                           self % uc_grid, self % vc_grid, grid % iie, grid % iiw, &
                            grid % iin, grid % iis, grid % oneovdx, grid % oneovdy, &
                            self % du_dx, self % du_dy, self % dv_dx, self % dv_dy)
     end associate
@@ -1145,9 +1169,9 @@ contains
 
   subroutine current_gradients(i1, i2, im, imm, uc, vc, iie, iiw, iin, iis, oneovdx, oneovdy, &
                                du_dx, du_dy, dv_dx, dv_dy)
-    ! Gradient of the current velocity (uc, vc) at the cells i1:i2, over
-    ! their sea neighbors, with true indices iie, iiw, iin, and iis; on the
-    ! GPU in the GPU build.
+    ! Gradient of the current velocity (uc, vc) along the grid axes at the
+    ! cells i1:i2, over their sea neighbors, with true indices iie, iiw, iin,
+    ! and iis; on the GPU in the GPU build.
     integer, intent(in) :: i1, i2, im, imm
     real, intent(in) :: uc(imm), vc(imm)
     integer, intent(in) :: iie(imm), iiw(imm), iin(imm), iis(imm)

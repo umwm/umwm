@@ -22,15 +22,17 @@ __all__ = ["forcing_filename", "forcing_files", "write_forcing", "write_forcing_
            "rankine_vortex", "write_rankine_forcing", "STEADY_FORCING_FILE", "partition_variable"]
 
 FORCING_VARIABLES = {
-    "uw": ("wind x-component", "m s-1"),
-    "vw": ("wind y-component", "m s-1"),
-    "uc": ("current x-component", "m s-1"),
-    "vc": ("current y-component", "m s-1"),
+    "uw": ("eastward wind (x-component)", "m s-1"),
+    "vw": ("northward wind (y-component)", "m s-1"),
+    "uc": ("eastward current (x-component)", "m s-1"),
+    "vc": ("northward current (y-component)", "m s-1"),
     "rhoa": ("air density", "kg m-3"),
     "rhow": ("water density", "kg m-3"),
     "fice": ("sea ice fraction", "1"),
 }
-"""Forcing variables of the input files, with description and units."""
+"""Forcing variables of the input files, with description and units. The wind
+and the current are eastward and northward, also on a grid whose axes are
+rotated from east and north, such as a Lambert conformal grid."""
 
 _PARTITION_VARIABLE = re.compile(r"^p(hs|tm|tp|dir|spr|gam)([0-9])$")
 

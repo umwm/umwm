@@ -10,8 +10,12 @@ program wrf2umwmin
   !    XLONG        -> lon     - Longitude, copied
   !    XLAT         -> lat     - Latitude,  copied
   !    LANDMASK     -> seamask - Seamask
-  !    U10          -> uw      - 10-m wind, x-component, copied
-  !    V10          -> vw      - 10-m wind, y-component, copied 
+  !    U10, V10,    -> uw, vw  - 10-m wind, eastward and northward:
+  !    COSALPHA,                 U10 and V10 are along the axes of the WRF
+  !    SINALPHA                  grid, and are rotated by the map rotation
+  !                              of the WRF grid, which is not zero on a
+  !                              Lambert conformal or polar stereographic
+  !                              grid
   !    PSFC, T2, Q2 -> rhoa    - Moist air density, calculated from
   !                              surface pressure, temperature and 
   !                              specific humidity
@@ -27,7 +31,7 @@ program wrf2umwmin
   integer :: idm, jdm
   integer :: stat
   integer :: ncid, xdimid, ydimid
-  integer :: varid, lonid, latid, maskid, uwid, vwid, rhoaid
+  integer :: varid, cosid, sinid, lonid, latid, maskid, uwid, vwid, rhoaid
 
   character(9999) :: wrfoutFile
   character(29) :: umwminFile
@@ -35,6 +39,7 @@ program wrf2umwmin
   character(NF90_MAX_NAME) :: dimname
 
   real, dimension(:,:), allocatable :: lon, lat, u10, v10, t2, q2, psfc, rhoa
+  real, dimension(:,:), allocatable :: cosalpha, sinalpha, uw, vw
 
   integer, allocatable :: mask(:,:)
 
@@ -58,6 +63,7 @@ program wrf2umwmin
 
   allocate(lon(idm,jdm), lat(idm,jdm), mask(idm,jdm), u10(idm,jdm), v10(idm,jdm))
   allocate(psfc(idm,jdm), t2(idm,jdm), q2(idm,jdm), rhoa(idm,jdm))
+  allocate(cosalpha(idm,jdm), sinalpha(idm,jdm), uw(idm,jdm), vw(idm,jdm))
 
   call nc_check(nf90_inq_varid(ncid, 'XLONG', varid))
   call nc_check(nf90_get_var(ncid, varid, lon, start=[1,1,1],count=[idm,jdm,1]))
@@ -74,6 +80,14 @@ program wrf2umwmin
   call nc_check(nf90_inq_varid(ncid, 'V10', varid))
   call nc_check(nf90_get_var(ncid, varid, v10, start=[1,1,1], count=[idm,jdm,1]))
 
+  ! the map rotation of the WRF grid
+  if (nf90_inq_varid(ncid, 'COSALPHA', cosid) /= nf90_noerr &
+      .or. nf90_inq_varid(ncid, 'SINALPHA', sinid) /= nf90_noerr) &
+    error stop 'wrf2umwmin: Error: COSALPHA and SINALPHA, which rotate U10 and V10 ' &
+               // 'from the WRF grid to east and north, are not in the WRF file'
+  call nc_check(nf90_get_var(ncid, cosid, cosalpha, start=[1,1,1], count=[idm,jdm,1]))
+  call nc_check(nf90_get_var(ncid, sinid, sinalpha, start=[1,1,1], count=[idm,jdm,1]))
+
   call nc_check(nf90_inq_varid(ncid, 'PSFC', varid))
   call nc_check(nf90_get_var(ncid, varid, psfc, start=[1,1,1], count=[idm,jdm,1]))
 
@@ -87,6 +101,11 @@ program wrf2umwmin
 
   ! Compute air density at the surface:
   rhoa = psfc*(1+q2)/(t2*(Rd+Rw*q2))
+
+  ! The wind of UMWM is eastward and northward, like its wave directions,
+  ! which are relative to east; that of WRF is along its grid axes.
+  uw = u10 * cosalpha - v10 * sinalpha
+  vw = v10 * cosalpha + u10 * sinalpha
 
   ! 3) Generate new umwm.grid file:
   call nc_check(nf90_create(umwminFile, nf90_clobber, ncid))
@@ -103,8 +122,8 @@ program wrf2umwmin
   call nc_check(nf90_put_var(ncid, lonid, lon))
   call nc_check(nf90_put_var(ncid, latid, lat))
   call nc_check(nf90_put_var(ncid, maskid, 1-mask))
-  call nc_check(nf90_put_var(ncid, uwid, u10))
-  call nc_check(nf90_put_var(ncid, vwid, v10))
+  call nc_check(nf90_put_var(ncid, uwid, uw))
+  call nc_check(nf90_put_var(ncid, vwid, vw))
   call nc_check(nf90_put_var(ncid, rhoaid, rhoa))
   call nc_check(nf90_close(ncid))
 

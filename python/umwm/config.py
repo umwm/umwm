@@ -144,9 +144,9 @@ class ForcingConstantConfig:
     """The ``FORCING_CONSTANT`` namelist: forcing values used when not read from file."""
 
     wspd0: float = field(default=10.0, metadata=_doc("Wind speed", "m/s"))
-    wdir0: float = field(default=0.0, metadata=_doc("Wind direction (mathematical convention)", "rad"))
-    uc0: float = field(default=0.0, metadata=_doc("x-component of ocean current", "m/s"))
-    vc0: float = field(default=0.0, metadata=_doc("y-component of ocean current", "m/s"))
+    wdir0: float = field(default=0.0, metadata=_doc("Wind direction, counter-clockwise from east", "rad"))
+    uc0: float = field(default=0.0, metadata=_doc("Eastward (x) component of ocean current", "m/s"))
+    vc0: float = field(default=0.0, metadata=_doc("Northward (y) component of ocean current", "m/s"))
     rhoa0: float = field(default=1.2, metadata=_doc("Air density", "kg/m^3"))
     rhow0: float = field(default=1030.0, metadata=_doc("Water density", "kg/m^3"))
     fice0: float = field(default=0.0, metadata=_doc("Sea ice fraction"))
