@@ -108,7 +108,7 @@ contains
     ! the current velocity gradients are updated for varying currents or
     ! first step.
     store = self % first .or. self % sumt >= config % dtg
-    if (config % currents .or. self % first) call self % update_current_gradients()
+    call self % update_currents(config % currents .or. self % first)
 
     ! check if currents are non-zero:
     if (.not. config % isglobal) then
@@ -135,7 +135,7 @@ contains
 
     call advect_acc(om, pm, i1, i2, h1, h2, imm, currents, self % dts, self % dth, &
                     real(self % spectrum % dlnf), self % e, self % ef, self % oc, &
-                    forcing % fice, config % fice_uth, forcing % uc, forcing % vc, grid % ie, &
+                    forcing % fice, config % fice_uth, self % uc_grid, self % vc_grid, grid % ie, &
                     grid % iw, grid % in, grid % is, grid % iie, grid % iiw, grid % iin, &
                     grid % iis, grid % dxn, grid % dxs, grid % dye, grid % dyw, grid % oneovar, &
                     grid % kappa_x, grid % kappa_y, &
@@ -517,6 +517,7 @@ contains
     ! shifts it in frequency, conserving the wave action, and integrates
     ! into ef, as advect_column. The neighbors east, west, north, and south
     ! are indices in the tile and halo, and iie, iiw, iin, iis true indices.
+    ! The currents uc and vc are along the grid axes.
     integer, intent(in) :: om, pm, i1, i2, h1, h2, imm
     logical, intent(in) :: currents
     real, intent(in) :: dts, dth, dlnf

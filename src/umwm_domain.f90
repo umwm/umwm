@@ -83,7 +83,8 @@ module umwm_domain
     integer, allocatable :: oc(:)            ! highest prognostic frequency bin
     real, allocatable :: shelt(:), physics_time_step(:), psim(:)
 
-    ! current velocity gradient, for refraction
+    ! current velocity along the grid axes and its gradient, for advection
+    real, allocatable :: uc_grid(:), vc_grid(:)
     real, allocatable :: du_dx(:), du_dy(:), dv_dx(:), dv_dy(:)
 
     ! pipelining of integration and advection over cells
@@ -143,7 +144,7 @@ module umwm_domain
     procedure, private :: wind_input
     procedure, private :: integrate_column
     procedure, private :: advect_column
-    procedure, private :: update_current_gradients
+    procedure, private :: update_currents
     procedure, private :: wind_stress
     procedure :: output_grid_nc
     procedure :: output_spectrum_nc
@@ -277,6 +278,7 @@ contains
     allocate(self % oc(is:ie), source=0)
     allocate(self % prescribed(is:ie), source=.false.)
     allocate(self % psim(self % grid % imm), source=0.)
+    allocate(self % uc_grid(self % grid % imm), self % vc_grid(self % grid % imm), source=0.)
 
     allocate(self % shelt(is:ie), self % physics_time_step(is:ie), &
              self % du_dx(is:ie), self % du_dy(is:ie), self % dv_dx(is:ie), self % dv_dy(is:ie), &
@@ -895,7 +897,7 @@ contains
     store = self % first .or. self % sumt >= config % dtg
     update_gradients = config % currents .or. self % first
 #endif
-    if (update_gradients) call self % update_current_gradients()
+    call self % update_currents(update_gradients)
 
     ! check if currents are non-zero:
     if (.not. config % isglobal) then
@@ -1081,7 +1083,7 @@ contains
     associate(config => self % config, grid => self % grid, &
               om => self % spectrum % num_frequencies, pm => self % spectrum % num_directions, &
               e => self % e, ef => self % ef, cg0 => self % cg0, kovcg => self % kovcg, &
-              uc => self % forcing % uc, vc => self % forcing % vc, &
+              uc => self % uc_grid, vc => self % vc_grid, & ! along the grid axes
               ie => self % grid % ie(i), iw => self % grid % iw(i), &
               in => self % grid % in(i), is => self % grid % is(i))
 
@@ -1140,24 +1142,30 @@ contains
   end subroutine advect_column
 
 
-  subroutine update_current_gradients(self)
-    ! Updates the current velocity gradient for the current-induced
+  subroutine update_currents(self, gradients)
+    ! Projects the current of the forcing, of eastward and northward
+    ! components, onto the grid axes for the advection, and, if gradients
+    ! is .true., updates its gradient along them for the current-induced
     ! refraction and frequency shift, over the sea neighbors of each cell.
     class(domain_type), intent(inout) :: self
+    logical, intent(in) :: gradients
     associate(grid => self % grid)
-    call current_gradients(grid % istart, grid % iend, grid % im, grid % imm, &
-                           self % forcing % uc, self % forcing % vc, grid % iie, grid % iiw, &
-                           grid % iin, grid % iis, grid % oneovdx, grid % oneovdy, &
-                           self % du_dx, self % du_dy, self % dv_dx, self % dv_dy)
+    call grid % to_grid_frame(self % forcing % uc, self % forcing % vc, &
+                              self % uc_grid, self % vc_grid)
+    if (gradients) &
+      call current_gradients(grid % istart, grid % iend, grid % im, grid % imm, &
+                             self % uc_grid, self % vc_grid, grid % iie, grid % iiw, &
+                             grid % iin, grid % iis, grid % oneovdx, grid % oneovdy, &
+                             self % du_dx, self % du_dy, self % dv_dx, self % dv_dy)
     end associate
-  end subroutine update_current_gradients
+  end subroutine update_currents
 
 
   subroutine current_gradients(i1, i2, im, imm, uc, vc, iie, iiw, iin, iis, oneovdx, oneovdy, &
                                du_dx, du_dy, dv_dx, dv_dy)
-    ! Gradient of the current velocity (uc, vc) at the cells i1:i2, over
-    ! their sea neighbors, with true indices iie, iiw, iin, and iis; on the
-    ! GPU in the GPU build.
+    ! Gradient of the current velocity (uc, vc) along the grid axes at the
+    ! cells i1:i2, over their sea neighbors, with true indices iie, iiw, iin,
+    ! and iis; on the GPU in the GPU build.
     integer, intent(in) :: i1, i2, im, imm
     real, intent(in) :: uc(imm), vc(imm)
     integer, intent(in) :: iie(imm), iiw(imm), iin(imm), iis(imm)

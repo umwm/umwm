@@ -121,7 +121,7 @@ GRID_FIELDS = OrderedDict([
     ("dx", ("grid spacing in x", "m")),
     ("dy", ("grid spacing in y", "m")),
     ("area", ("cell area", "m^2")),
-    ("curvature", ("grid rotation", "rad")),
+    ("curvature", ("grid rotation: angle of east counter-clockwise from the grid x axis", "rad")),
     ("seamask", ("seamask (1 sea, 0 land)", "non-dimensional")),
     ("nproc", ("process owning the cell", "non-dimensional")),
     ("ii", ("cell index of each grid point (1-based)", "index")),

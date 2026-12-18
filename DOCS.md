@@ -115,9 +115,12 @@ domain keeps default-real copies of the frequency and direction
 coordinates, `f(:)` and `th(:)`, with their cosines and sines, for the
 model arrays and formulas.
 
-The model uses mathematical direction convention: $\phi=0$ points in the
-positive $x$ direction and positive angles rotate counter-clockwise.
-Wind direction `wdir` uses the same convention.
+The model uses mathematical direction convention: $\phi=0$ points east,
+the positive $x$ direction of a Cartesian or lon-lat grid, and positive
+angles rotate counter-clockwise. Wind direction `wdir` uses the same
+convention, and the vectors of the forcing and of the output are eastward
+and northward components, also on a grid whose axes are rotated from east
+and north (see [Rotated Grids](#rotated-grids)).
 
 The relationship between wave energy spectrum $E'$ and variance spectrum
 $E$ is
@@ -1004,6 +1007,61 @@ East is undefined at the geographic poles. Grid initialization rejects
 active sea cells at either pole. Masked cells, including the outer rows
 of a longitude-latitude grid, can lie at the poles.
 
+### Rotated Grids
+
+On a Lambert conformal, polar stereographic, or rotated-pole grid, such as
+those of WRF, the grid axes are rotated from east and north by an angle
+that varies across the grid: on a Lambert conformal grid of true latitudes
+30N and 60N, by 0.72 degrees per degree of longitude from its central
+meridian. The directions of the waves and of the wind are relative to
+east on any grid, and so are all vectors that the model reads and writes:
+
+- the wind `uw`, `vw` and the current `uc`, `vc` of the forcing, from file
+  or constant (`wdir0`, `uc0`, `vc0`), are eastward and northward;
+- the mean directions `pdir<p>` of the wave partitions, and the output
+  directions `wdir`, `mwd`, and `dwd`, are counter-clockwise from east;
+- the stress, momentum, energy flux, and Stokes drift components of the
+  output are eastward and northward.
+
+Only the advection is in the frame of the grid. The wave directions are
+projected onto the grid axes by the grid rotation (above), and the current
+is projected onto them (`to_grid_frame` in `src/umwm_grid.f90`),
+
+$$
+u' = u\cos\gamma - v\sin\gamma,
+\qquad
+v' = u\sin\gamma + v\cos\gamma,
+$$
+
+where $\gamma$ is the grid rotation `curv`, for the propagation by the
+current through the cell faces, at the mean of $u'$ or $v'$ of the two
+cells of a face, and for the refraction and the frequency shift, with the
+gradient of $(u', v')$ along the grid axes. The source functions and the
+stress use the current relative to east, as they do the wind. The waves
+thus do not depend on the orientation of the grid: the same wind, current,
+and bathymetry give the same waves at the same cells on a grid whose $x$
+axis points north as on one whose $x$ axis points east.
+
+The 10 m wind of WRF, `U10` and `V10`, is along the axes of the WRF grid,
+and must be rotated to east and north before the model reads it, with the
+map rotation of the WRF files:
+
+$$
+u_w = U_{10}\,\mathtt{COSALPHA} - V_{10}\,\mathtt{SINALPHA},
+\qquad
+v_w = V_{10}\,\mathtt{COSALPHA} + U_{10}\,\mathtt{SINALPHA}.
+$$
+
+`tools/src/wrf2umwmin.f90` does so. A coupler does the same with the
+fields it passes from WRF, and rotates the vectors that WRF takes from
+the waves, such as the stress, back to the axes of the WRF grid:
+$\tau_x' = \tau_x\,\mathtt{COSALPHA} + \tau_y\,\mathtt{SINALPHA}$ and
+$\tau_y' = \tau_y\,\mathtt{COSALPHA} - \tau_x\,\mathtt{SINALPHA}$. On the
+WRF grid itself, $\cos\gamma$ is `COSALPHA` and $\sin\gamma$ is
+`-SINALPHA`; the grid rotation is the field `curvature` of the grid
+output. The map rotation is zero on a Mercator or lon-lat grid of WRF,
+where nothing needs rotating.
+
 Open boundary conditions are applied next to land and at regional domain
 edges unless boundary input is supplied. Global domains use periodic
 east-west boundary conditions. Land cells take, at each frequency, the
@@ -1095,9 +1153,10 @@ $\dot{\phi}$ rotates it clockwise.
 
 The gradients are differences over the sea neighbors of a cell: the
 phase speed gradient times $c_g/c$ (`cgdlncp_dx`, `cgdlncp_dy`) of each
-frequency at initialization, and the current velocity gradient (`du_dx`,
-`du_dy`, `dv_dx`, `dv_dy`) at the first time step and each time step with
-currents from file. They are centered between two sea neighbors,
+frequency at initialization, and the gradient of the current velocity
+along the grid axes (`du_dx`, `du_dy`, `dv_dx`, `dv_dy`; see
+[Rotated Grids](#rotated-grids)) at the first time step and each time
+step with currents from file. They are centered between two sea neighbors,
 one-sided next to land, and zero between two land neighbors, so that the
 values of land cells do not enter: the current, set to zero on land, and
 the phase speed, the smallest of all sea cells. A uniform current over a
@@ -1856,7 +1915,8 @@ cycle is that of the start time.
 ## Output Fields Relevant to Physics
 
 Gridded output includes forcing, integrated wave quantities, stress, and
-diagnostics:
+diagnostics. The components of vectors are eastward and northward, also
+on a rotated grid:
 
 | Field | Meaning |
 | --- | --- |
@@ -1921,8 +1981,8 @@ The current focused tests are:
 | `test_dispersion` | Wavenumber/frequency round-trip accuracy and positive finite group speed for the capillary-gravity dispersion module. |
 | `test_spectrum` | Spectrum constructor metadata, endpoint frequencies, legacy log-space frequency equivalence, direction-grid equivalence, `dlnf`, and `dth`. |
 | `test_source_functions` | Mean-squared slope moments against the direct sum over directions, the vectorized power function against the intrinsic, and the wind input against a step-by-step evaluation. |
-| `test_advection` | Current-induced ray rotation against the ray equation and in a solid-body eddy, depth-induced ray rotation against Snell's law along a ray over a slope, the great-circle ray rotation against Clairaut's relation, positivity at the combined CFL limit, a uniform isotropic spectrum that stays so on a lon-lat grid, swell packets launched east and west that follow the great circle toward the equator, on a lon-lat grid and on a rotated-pole grid with action balanced against open-boundary losses, the conservation, positivity, and rotation of the spectrum by refraction in several substeps, the conservation of action and the shift of the spectrum by the frequency shift, steady shoaling against linear theory, and the steady variance of waves against a strengthening current against ray theory. |
-| `test_domain` | One-hour integration of the idealized hurricane case by `domain_type` with gridded and spectrum output and Stokes drift, compared with the mean and maximum of output fields, ocean stress, and Stokes drift from UMWM before the domain refactor without the refraction by its spurious current gradients against land; the uniform current over the flat bottom neither refracts the waves nor shifts their frequency. |
+| `test_advection` | Current-induced ray rotation against the ray equation and in a solid-body eddy, depth-induced ray rotation against Snell's law along a ray over a slope, the great-circle ray rotation against Clairaut's relation, positivity at the combined CFL limit, a uniform isotropic spectrum that stays so on a lon-lat grid, swell packets launched east and west that follow the great circle toward the equator, on a lon-lat grid and on a rotated-pole grid with action balanced against open-boundary losses, a uniform isotropic spectrum that stays so, swell packets that follow their great circles, and an eastward current that carries waves along their parallel, on a Lambert conformal grid like those of WRF, the conservation, positivity, and rotation of the spectrum by refraction in several substeps, the conservation of action and the shift of the spectrum by the frequency shift, steady shoaling against linear theory, and the steady variance of waves against a strengthening current against ray theory. |
+| `test_domain` | One-hour integration of the idealized hurricane case by `domain_type` with gridded and spectrum output and Stokes drift, compared with the mean and maximum of output fields, ocean stress, and Stokes drift from UMWM before the domain refactor without the refraction by its spurious current gradients against land; the uniform current over the flat bottom neither refracts the waves nor shifts their frequency; the same wind, sheared current, sloping bottom, and island give the same waves on a grid whose x axis points north as on one whose x axis points east. |
 
 The Python package has its own test suite in `python/tests`, run with
 `python -m pytest python/tests`, which includes the same idealized

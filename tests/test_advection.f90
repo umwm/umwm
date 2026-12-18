@@ -39,7 +39,10 @@ program test_advection
     test(uniform_isotropic_swell_stays_so_on_a_sphere), &
     test(great_circle_step_stays_positive), &
     test(swell_follows_great_circles), &
-    test(swell_follows_great_circles_on_rotated_grid) &
+    test(swell_follows_great_circles_on_rotated_grid), &
+    test(uniform_isotropic_swell_stays_so_on_lambert_grid), &
+    test(swell_follows_great_circles_on_lambert_grid), &
+    test(current_carries_waves_east_on_lambert_grid) &
   ])
 #ifdef MPI
   call env_stop()
@@ -447,34 +450,11 @@ contains
     ! refraction, takes it back, to within the error of the differences over
     ! direction, (1 - sin(dth)/dth) of it.
     type(test_result) :: res
-    real, parameter :: cg = 11.7, dt = 1800
     type(grid_type) :: grid
-    real, allocatable :: e(:,:,:), ef(:,:,:), cgv(:,:), kovcg(:,:)
-    real :: change_propagation, change_both, expected
-    integer :: i, p
+    real :: change_propagation, change_both
     logical :: ok
     call lonlat_grid(grid, -10., 25., 1., 8, 30)
-    allocate(e(1,nd,0:grid % imm), ef(1,nd,0:grid % imm), cgv(1,0:grid % imm), &
-             kovcg(1,0:grid % imm))
-    e = 1
-    cgv = cg
-    kovcg = 1
-    ok = .true.
-    change_propagation = 0
-    change_both = 0
-    do i = grid % istart, grid % iend
-      ef(:,:,i) = e(:,:,i)
-      call propagate(grid, i, e, cgv, kovcg, dt, ef(:,:,i))
-      expected = dt * cg * tan(dr * grid % lat(grid % mi(i), grid % ni(i))) / r_earth
-      do p = 1, nd
-        ok = ok .and. abs(ef(1,p,i) - 1 - expected * grid % sth_curv(p,i)) < 0.02 * expected
-      end do
-      change_propagation = max(change_propagation, maxval(abs(ef(:,:,i) - 1)))
-      call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
-                      grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
-                      grid % sth_curv(:,i), dt, dth, ef(:,:,i))
-      change_both = max(change_both, maxval(abs(ef(:,:,i) - 1)))
-    end do
+    call uniform_isotropic_step(grid, 1800., 0, ok, change_propagation, change_both)
     ok = ok .and. change_both < 0.01 * change_propagation
     call grid % finalize()
     res = test('uniform_isotropic_swell_stays_so_on_a_sphere', ok)
@@ -482,6 +462,73 @@ contains
       'test_advection: largest change by propagation, and with refraction: ', &
       change_propagation, change_both
   end function uniform_isotropic_swell_stays_so_on_a_sphere
+
+
+  function uniform_isotropic_swell_stays_so_on_lambert_grid() result(res)
+    ! A uniform and isotropic spectrum stays so on a Lambert conformal grid,
+    ! as on a lon-lat grid, where its x axis points up to 33 degrees north
+    ! and south of east: the propagation gains and loses the action at
+    ! (cg/R) tan(lat) sin(th) for the direction th relative to east, whatever
+    ! the direction of the grid axes, and the turning of the great circles
+    ! takes it back. The cells next to the edges of the domain are left out:
+    ! their open faces have the direction of the cell alone.
+    type(test_result) :: res
+    type(grid_type) :: grid
+    real :: change_propagation, change_both
+    logical :: ok
+    call lambert_grid(grid, 60e3, 101, 71)
+    ok = maxval(grid % curv) > 30 * dr .and. minval(grid % curv) < -30 * dr
+    call uniform_isotropic_step(grid, 1800., 2, ok, change_propagation, change_both)
+    ok = ok .and. change_both < 0.01 * change_propagation
+    call grid % finalize()
+    res = test('uniform_isotropic_swell_stays_so_on_lambert_grid', ok)
+    if (.not. res % ok) write(stderr, '(a,2es12.4)') &
+      'test_advection: largest change by propagation, and with refraction: ', &
+      change_propagation, change_both
+  end function uniform_isotropic_swell_stays_so_on_lambert_grid
+
+
+  subroutine uniform_isotropic_step(grid, dt, margin, ok, change_propagation, change_both)
+    ! Propagates, and then also refracts, a uniform and isotropic spectrum
+    ! of group speed 11.7 m/s over dt at the cells of the grid that are more
+    ! than margin cells inside its outer sea cells, and returns the largest
+    ! change of a bin by the propagation, and by both. ok is set to .false.
+    ! if the change of a bin by the propagation is not (cg/R) tan(lat) sin(th)
+    ! dt to within 2% of its amplitude, for the direction th relative to east.
+    type(grid_type), intent(in) :: grid
+    real, intent(in) :: dt
+    integer, intent(in) :: margin
+    logical, intent(inout) :: ok
+    real, intent(out) :: change_propagation, change_both
+    real, parameter :: cg = 11.7
+    real, allocatable :: e(:,:,:), ef(:,:,:), cgv(:,:), kovcg(:,:)
+    real :: expected, sth
+    integer :: i, p
+    allocate(e(1,nd,0:grid % imm), ef(1,nd,0:grid % imm), cgv(1,0:grid % imm), &
+             kovcg(1,0:grid % imm))
+    e = 1
+    cgv = cg
+    kovcg = 1
+    change_propagation = 0
+    change_both = 0
+    do i = grid % istart, grid % iend
+      if (min(grid % mi(i) - 2, grid % mm - 1 - grid % mi(i), &
+              grid % ni(i) - 2, grid % nm - 1 - grid % ni(i)) < margin) cycle
+      ef(:,:,i) = e(:,:,i)
+      call propagate(grid, i, e, cgv, kovcg, dt, ef(:,:,i))
+      expected = dt * cg * tan(dr * grid % lat(grid % mi(i), grid % ni(i))) / r_earth
+      do p = 1, nd
+        ! sin(th) from the direction in the grid frame, th + curv
+        sth = grid % sth_curv(p,i) * grid % cos_curv(i) - grid % cth_curv(p,i) * grid % sin_curv(i)
+        ok = ok .and. abs(ef(1,p,i) - 1 - expected * sth) < 0.02 * expected
+      end do
+      change_propagation = max(change_propagation, maxval(abs(ef(:,:,i) - 1)))
+      call refraction(1, nd, 1, e(:,:,i), cgv(:,i), [0.], [0.], grid % kappa_x(i), &
+                      grid % kappa_y(i), 0., 0., 0., 0., grid % cth_curv(:,i), &
+                      grid % sth_curv(:,i), dt, dth, ef(:,:,i))
+      change_both = max(change_both, maxval(abs(ef(:,:,i) - 1)))
+    end do
+  end subroutine uniform_isotropic_step
 
 
   function great_circle_step_stays_positive() result(res)
@@ -575,18 +622,140 @@ contains
   end function swell_follows_great_circles_on_rotated_grid
 
 
+  function swell_follows_great_circles_on_lambert_grid() result(res)
+    ! Packets of the swell of swell_follows_great_circles on a Lambert
+    ! conformal grid like those of WRF, of 60 km about 40N, 40W, travel
+    ! 1200 km in 28 hours. Two leave 1800 km west of its center, where its x
+    ! axis points 16 degrees north of east, to the east and to the north-east,
+    ! and two leave 1800 km east of its center, where its x axis points 16
+    ! degrees south of east, to the west and to the north-west. All follow
+    ! their great circles, within the numerical diffusion of the upstream
+    ! scheme, and not the grid lines, which would take them 330 km away; the
+    ! grid is symmetric about its central meridian, and so are the packets.
+    type(test_result) :: res
+    real, parameter :: cg = 11.7, distance = 1.2e6, lon_center = -40
+    real, parameter :: th(4) = [0., 45., 180., 135.] * dr
+    type(grid_type) :: grid
+    real :: lon0(4), lat0(4), lon(4), lat(4), lon_gc(4), lat_gc(4), error(4), balance(4)
+    integer :: k
+    logical :: ok
+    call lambert_grid(grid, 60e3, 101, 71)
+    lon0 = [grid % lon(21,36), grid % lon(21,36), grid % lon(81,36), grid % lon(81,36)]
+    lat0 = [grid % lat(21,36), grid % lat(21,36), grid % lat(81,36), grid % lat(81,36)]
+    ok = abs(grid % curv(21,36) + 16 * dr) < dr .and. abs(grid % curv(81,36) - 16 * dr) < dr
+    call propagate_packet(grid, cg, lon0(1), lat0(1), [18, 19], distance, lat(1), lon(1), balance(1))
+    call propagate_packet(grid, cg, lon0(2), lat0(2), [23], distance, lat(2), lon(2), balance(2))
+    call propagate_packet(grid, cg, lon0(3), lat0(3), [1, nd], distance, lat(3), lon(3), balance(3))
+    call propagate_packet(grid, cg, lon0(4), lat0(4), [32], distance, lat(4), lon(4), balance(4))
+    call grid % finalize()
+    do k = 1, 4
+      call great_circle(lon0(k), lat0(k), th(k), distance, lon_gc(k), lat_gc(k))
+      error(k) = central_angle(lon(k), lat(k), lon_gc(k), lat_gc(k)) * r_earth
+    end do
+    ok = ok .and. all(error < 0.03 * distance) .and. all(abs(balance) < 1e-5) &
+         .and. all(abs(lat(1:2) - lat(3:4)) < 0.05) &
+         .and. all(abs(lon(1:2) + lon(3:4) - 2 * lon_center) < 0.05)
+    res = test('swell_follows_great_circles_on_lambert_grid', ok)
+    if (.not. res % ok) write(stderr, '(a,/,(4f9.3,es12.4))') &
+      'test_advection: packets and great circles (lat, lon), and relative action imbalance: ', &
+      (lat(k), lon(k), lat_gc(k), lon_gc(k), balance(k), k = 1, 4)
+  end function swell_follows_great_circles_on_lambert_grid
+
+
+  function current_carries_waves_east_on_lambert_grid() result(res)
+    ! A current to the east carries a packet of waves along its parallel,
+    ! and not along the x axis of the grid: from 1800 km west of the center
+    ! of the Lambert conformal grid, where the x axis points 16 degrees north
+    ! of east, 1200 km east at the same latitude, and not 330 km north of
+    ! it. The current of the forcing is relative to east, and its components
+    ! along the grid axes advect the waves (to_grid_frame); the waves
+    ! themselves hardly move, so the great circles do not turn them. The
+    ! current does not diverge, and the action is conserved.
+    type(test_result) :: res
+    real, parameter :: cg = 0.01, speed = 10, distance = 1.2e6
+    type(grid_type) :: grid
+    real, allocatable :: e(:,:,:), ef(:,:,:), cgv(:,:), kovcg(:,:)
+    real, allocatable :: east(:), north(:), uc(:), vc(:)
+    real(real64) :: initial, remaining
+    real :: lon0, lat0, lon, lat, lon_expected, error, dt
+    integer :: i, n, num_steps
+    logical :: ok
+    call lambert_grid(grid, 60e3, 101, 71)
+    lon0 = grid % lon(21,36)
+    lat0 = grid % lat(21,36)
+    allocate(e(1,nd,0:grid % imm), ef(1,nd,0:grid % imm), cgv(1,0:grid % imm), &
+             kovcg(1,0:grid % imm))
+    allocate(east(grid % imm), north(grid % imm), uc(grid % imm), vc(grid % imm))
+    cgv = cg
+    kovcg = 1
+    east = speed
+    north = 0
+    call grid % to_grid_frame(east, north, uc, vc)
+    call gaussian_packet(grid, lon0, lat0, [18, 19], e)
+    initial = sum(sum(real(e(1,:,1:grid % im),real64), dim=1) * grid % ar)
+    num_steps = ceiling(distance * (1 / minval(grid % dx(1:grid % im)) &
+                                    + 1 / minval(grid % dy(1:grid % im))) / 0.9)
+    dt = distance / speed / num_steps
+    do n = 1, num_steps
+      ef = e
+      do i = grid % istart, grid % iend
+        call propagate(grid, i, e, cgv, kovcg, dt, ef(:,:,i), uc, vc)
+      end do
+      e(:,:,1:grid % im) = ef(:,:,1:grid % im)
+    end do
+    remaining = sum(sum(real(e(1,:,1:grid % im),real64), dim=1) * grid % ar)
+    call energy_center(grid, e, lat, lon)
+    call grid % finalize()
+    lon_expected = lon0 + distance / (r_earth * cos(dr * lat0)) / dr
+    error = central_angle(lon, lat, lon_expected, lat0) * r_earth
+    ok = error < 0.03 * distance .and. abs(remaining / initial - 1) < 1e-5
+    res = test('current_carries_waves_east_on_lambert_grid', ok)
+    if (.not. res % ok) write(stderr, '(a,4f9.3,es12.4)') &
+      'test_advection: packet and expected (lat, lon), and relative action change: ', &
+      lat, lon, lat0, lon_expected, remaining / initial - 1
+  end function current_carries_waves_east_on_lambert_grid
+
+
+  subroutine lambert_grid(grid, spacing, mm, nm)
+    ! A Lambert conformal grid of mm x nm cells of spacing [m] on the
+    ! projection, of true latitudes 30N and 60N and central meridian 40W,
+    ! centered at 40N, as of a WRF domain, read from file, with the
+    ! directions of the spectrum projected onto it. Its x axis points east
+    ! along the central meridian, and north of east to the west of it.
+    type(grid_type), intent(out) :: grid
+    real, intent(in) :: spacing
+    integer, intent(in) :: mm, nm
+    real(real64), parameter :: lat1 = 30 * dr, lat2 = 60 * dr, lat0 = 40 * dr, quarter = twopi / 8
+    real, parameter :: lon0 = -40
+    real(real64) :: cone, scale, radius0, radius, x, y
+    real :: lon(mm,nm), lat(mm,nm)
+    integer :: m, n
+    cone = log(cos(lat1) / cos(lat2)) / log(tan(quarter + lat2 / 2) / tan(quarter + lat1 / 2))
+    scale = r_earth * cos(lat1) * tan(quarter + lat1 / 2)**cone / cone
+    radius0 = scale / tan(quarter + lat0 / 2)**cone
+    do n = 1, nm
+      do m = 1, mm
+        x = (m - 0.5d0 * (mm + 1)) * spacing
+        y = (n - 0.5d0 * (nm + 1)) * spacing
+        radius = sqrt(x**2 + (radius0 - y)**2)
+        lat(m,n) = real((2 * atan((scale / radius)**(1 / cone)) - 2 * quarter) / dr)
+        lon(m,n) = real(lon0 + atan2(x, radius0 - y) / cone / dr)
+      end do
+    end do
+    call grid_from_file(grid, lon, lat)
+  end subroutine lambert_grid
+
+
   subroutine rotated_pole_grid(grid, tilt, mm, nm)
     ! A one-degree grid of mm x nm cells, regular in the longitude and
     ! latitude about a pole tilted by tilt [deg] toward 180E, centered at
     ! the rotated equator and prime meridian, at (0E, 90 - tilt N), and
     ! read from file, with the directions of the spectrum projected onto it.
-    use netcdf
     type(grid_type), intent(out) :: grid
     real, intent(in) :: tilt
     integer, intent(in) :: mm, nm
-    type(config_type) :: config
     real :: lon(mm,nm), lat(mm,nm), x, y, z
-    integer :: ncid, xdim, ydim, lonid, latid, m, n
+    integer :: m, n
     do n = 1, nm
       do m = 1, mm
         x = cos(dr * (n - (nm + 1) / 2)) * cos(dr * (m - (mm + 1) / 2))
@@ -596,6 +765,20 @@ contains
         lat(m,n) = asin(x * sin(dr * tilt) + z * cos(dr * tilt)) / dr
       end do
     end do
+    call grid_from_file(grid, lon, lat)
+  end subroutine rotated_pole_grid
+
+
+  subroutine grid_from_file(grid, lon, lat)
+    ! The grid of the cells at lon and lat [deg], written to and read from
+    ! file, with the directions of the spectrum projected onto it.
+    use netcdf
+    type(grid_type), intent(out) :: grid
+    real, intent(in) :: lon(:,:), lat(:,:)
+    type(config_type) :: config
+    integer :: ncid, xdim, ydim, lonid, latid, mm, nm
+    mm = size(lon, 1)
+    nm = size(lon, 2)
     call execute_command_line('mkdir -p output/test_advection')
     call nc_check(nf90_create('output/test_advection/umwm.grid', nf90_clobber, ncid))
     call nc_check(nf90_def_dim(ncid, 'x', mm, xdim))
@@ -614,7 +797,7 @@ contains
     config % pm = nd
     call grid % initialize(config)
     call grid % initialize_direction_projection(spectrum_type(nf, nd, 0.05_rk, 0.1_rk))
-  end subroutine rotated_pole_grid
+  end subroutine grid_from_file
 
 
   subroutine nc_check(stat)
@@ -649,20 +832,33 @@ contains
   end subroutine lonlat_grid
 
 
-  subroutine propagate(grid, i, e, cg, kovcg, dt, ef)
+  subroutine propagate(grid, i, e, cg, kovcg, dt, ef, uc, vc)
     ! Integrates the propagation of the spectrum e of one frequency at the
-    ! cell i of the grid over dt into ef.
+    ! cell i of the grid over dt into ef, also by the current of components
+    ! uc and vc along the grid axes at all cells, if given.
     type(grid_type), intent(in) :: grid
     integer, intent(in) :: i
     real, intent(in) :: e(:,:,0:), cg(:,0:), kovcg(:,0:), dt
     real, intent(inout) :: ef(1,nd)
+    real, intent(in), optional :: uc(:), vc(:)
+    real :: uc_e, uc_w, vc_n, vc_s ! double the current at the faces
+    uc_e = 0
+    uc_w = 0
+    vc_n = 0
+    vc_s = 0
+    if (present(uc)) then
+      uc_e = uc(i) + uc(grid % iie(i))
+      uc_w = uc(i) + uc(grid % iiw(i))
+      vc_n = vc(i) + vc(grid % iin(i))
+      vc_s = vc(i) + vc(grid % iis(i))
+    end if
     associate(ie => grid % ie(i), iw => grid % iw(i), in => grid % in(i), is => grid % is(i))
     call propagation(1, nd, 1, e(:,:,i), e(:,:,ie), e(:,:,iw), e(:,:,in), e(:,:,is), &
                      cg(:,i), cg(:,ie), cg(:,iw), cg(:,in), cg(:,is), kovcg(:,i), kovcg(:,ie), &
                      kovcg(:,iw), kovcg(:,in), kovcg(:,is), grid % cth_e(:,i), &
                      grid % cth_w(:,i), grid % sth_n(:,i), grid % sth_s(:,i), &
-                     grid % dxn(i), grid % dxs(i), grid % dye(i), grid % dyw(i), .false., &
-                     0., 0., 0., 0., 0.25 * dt * grid % oneovar(i), ef)
+                     grid % dxn(i), grid % dxs(i), grid % dye(i), grid % dyw(i), present(uc), &
+                     uc_e, uc_w, vc_n, vc_s, 0.25 * dt * grid % oneovar(i), ef)
     end associate
   end subroutine propagate
 
@@ -678,18 +874,13 @@ contains
     real, intent(out) :: lat, lon, balance
     real(real64) :: initial, exported, remaining
     real, allocatable :: e(:,:,:), ef(:,:,:), cgv(:,:), kovcg(:,:)
-    real :: dt, w, x, y, z, clat
+    real :: dt
     integer :: i, n, num_steps
     allocate(e(1,nd,0:grid % imm), ef(1,nd,0:grid % imm), cgv(1,0:grid % imm), &
              kovcg(1,0:grid % imm))
     cgv = cg
     kovcg = 1
-    e = 0
-    do i = 1, grid % im
-      e(1,bins,i) = exp(-(central_angle(lon0, lat0, grid % lon(grid % mi(i), grid % ni(i)), &
-                                         grid % lat(grid % mi(i), grid % ni(i))) &
-                          / (2.5 * dr))**2)
-    end do
+    call gaussian_packet(grid, lon0, lat0, bins, e)
     ! With k/cg = 1 the area integral of e is proportional to action.
     initial = sum(sum(real(e(1,:,1:grid % im),real64), dim=1) * grid % ar)
     exported = 0
@@ -719,6 +910,35 @@ contains
     end do
     remaining = sum(sum(real(e(1,:,1:grid % im),real64), dim=1) * grid % ar)
     balance = real((remaining + exported - initial) / initial)
+    call energy_center(grid, e, lat, lon)
+  end subroutine propagate_packet
+
+
+  subroutine gaussian_packet(grid, lon0, lat0, bins, e)
+    ! A Gaussian packet of e-folding radius 2.5 degrees at (lon0, lat0)
+    ! [deg], in the direction bins of the spectrum e of one frequency.
+    type(grid_type), intent(in) :: grid
+    real, intent(in) :: lon0, lat0
+    integer, intent(in) :: bins(:)
+    real, intent(out) :: e(:,:,0:)
+    integer :: i
+    e = 0
+    do i = 1, grid % im
+      e(1,bins,i) = exp(-(central_angle(lon0, lat0, grid % lon(grid % mi(i), grid % ni(i)), &
+                                         grid % lat(grid % mi(i), grid % ni(i))) &
+                          / (2.5 * dr))**2)
+    end do
+  end subroutine gaussian_packet
+
+
+  subroutine energy_center(grid, e, lat, lon)
+    ! The center on the sphere (lat, lon) [deg] of the energy of the
+    ! spectrum e of one frequency.
+    type(grid_type), intent(in) :: grid
+    real, intent(in) :: e(:,:,0:)
+    real, intent(out) :: lat, lon
+    real :: w, x, y, z, clat
+    integer :: i
     x = 0
     y = 0
     z = 0
@@ -731,7 +951,7 @@ contains
     end do
     lat = atan2(z, sqrt(x**2 + y**2)) / dr
     lon = atan2(y, x) / dr
-  end subroutine propagate_packet
+  end subroutine energy_center
 
 
   real function central_angle(lon1, lat1, lon2, lat2) result(res)

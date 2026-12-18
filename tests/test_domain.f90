@@ -16,7 +16,8 @@ program test_domain
   suite = test('test_domain', [ &
     test(rankine_regression), &
     test(waves_initial_state), &
-    test(waves_open_boundaries) &
+    test(waves_open_boundaries), &
+    test(rotated_grid_gives_the_same_waves) &
   ])
   call env_stop()
   if (.not. suite % ok) error stop 1
@@ -114,6 +115,155 @@ contains
 
     res = test('waves_open_boundaries', ok)
   end function waves_open_boundaries
+
+
+  function rotated_grid_gives_the_same_waves() result(res)
+    ! The waves do not depend on the orientation of the grid. Wind from
+    ! 20 degrees north of east blows for two hours over a sheared current,
+    ! a sloping bottom of 4 to 20 m, and an island, on a grid of 0.1 degrees
+    ! at the equator, and on the grid of the same cells whose x axis points
+    ! north. The wind, the current, and the wave directions are relative to
+    ! east on both, so the fields at the same cells are the same, to within
+    ! the roundoff of sums in a different order.
+    type(test_result) :: res
+    type(domain_type) :: domain
+    integer, parameter :: num_fields = 9
+    real :: sums(num_fields,2)
+    integer :: k
+    logical :: ok
+
+    do k = 1, 2
+      call write_rotation_case(k == 2)
+      call domain % initialize('namelists/rotated_grid.nml', &
+                               input_dir=rotation_dir(k == 2), output_dir=rotation_dir(k == 2))
+      call domain % run()
+      associate(i1 => domain % grid % istart, i2 => domain % grid % iend)
+        sums(:,k) = [weighted_sum(domain, domain % ht, k == 2), &
+                     weighted_sum(domain, domain % mwp, k == 2), &
+                     weighted_sum(domain, domain % mwd, k == 2), &
+                     weighted_sum(domain, domain % ustar, k == 2), &
+                     weighted_sum(domain, domain % taux, k == 2), &
+                     weighted_sum(domain, domain % tauy, k == 2), &
+                     weighted_sum(domain, domain % stokes % us(i1:i2,1), k == 2), &
+                     weighted_sum(domain, domain % stokes % vs(i1:i2,1), k == 2), &
+                     weighted_sum(domain, domain % mss, k == 2)]
+      end associate
+      call domain % finalize()
+    end do
+
+    ok = all(abs(sums(:,2) - sums(:,1)) <= 1e-4 * abs(sums(:,1)))
+    res = test('rotated_grid_gives_the_same_waves', ok)
+    if (.not. res % ok .and. nproc == 0) write(stderr, '(a,/,(3es15.7))') &
+      'test_domain: weighted sums on the grid, on the rotated grid, and their relative difference:', &
+      (sums(k,1), sums(k,2), abs(sums(k,2) - sums(k,1)) / abs(sums(k,1)), k = 1, num_fields)
+
+  end function rotated_grid_gives_the_same_waves
+
+
+  function rotation_dir(rotated) result(dir)
+    logical, intent(in) :: rotated
+    character(:), allocatable :: dir
+    dir = 'output/' // merge('grid_north', 'grid_east ', rotated)
+    dir = trim(dir)
+  end function rotation_dir
+
+
+  pure subroutine unrotated(rotated, mm, m, n, m_east, n_north)
+    ! The cell (m_east, n_north) of the grid of mm x mm cells whose x axis
+    ! points east that is cell (m,n) of the grid whose x axis points north,
+    ! if rotated, or else of the grid itself.
+    logical, intent(in) :: rotated
+    integer, intent(in) :: mm, m, n
+    integer, intent(out) :: m_east, n_north
+    m_east = merge(mm + 1 - n, m, rotated)
+    n_north = merge(m, n, rotated)
+  end subroutine unrotated
+
+
+  real function weighted_sum(domain, field, rotated) result(total)
+    ! The sum over all sea cells of the field of the cells of this process,
+    ! with weights that tell the cells apart and are those of the same
+    ! cells on the grid and on the rotated grid.
+    type(domain_type), intent(in) :: domain
+    real, intent(in) :: field(domain % grid % istart:)
+    logical, intent(in) :: rotated
+    integer :: i, m, n
+#ifdef MPI
+    real :: buffer
+    integer :: ierr
+#endif
+    total = 0
+    do i = domain % grid % istart, domain % grid % iend
+      call unrotated(rotated, domain % grid % mm, domain % grid % mi(i), domain % grid % ni(i), m, n)
+      total = total + field(i) * (2 + sin(1.3 * m + 2.1 * n))
+    end do
+#ifdef MPI
+    buffer = total
+    call mpi_allreduce(buffer, total, 1, MPI_REAL, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+  end function weighted_sum
+
+
+  subroutine write_rotation_case(rotated)
+    ! Writes the grid and bathymetry, umwm.gridtopo, and the steady current,
+    ! umwmin.nc, of rotated_grid_gives_the_same_waves, on the grid whose x
+    ! axis points east or, if rotated, on that of the same cells whose x
+    ! axis points north; the root process writes them.
+    logical, intent(in) :: rotated
+    integer, parameter :: mm = 21
+    real, parameter :: spacing = 0.1, twopi = 8 * atan(1.)
+    real :: lon(mm,mm), lat(mm,mm), z(mm,mm), uc(mm,mm,1), vc(mm,mm,1)
+    character(:), allocatable :: dir, path
+    integer :: ncid, dims(3), varid, m, n, me, nn
+#ifdef MPI
+    integer :: ierr
+#endif
+
+    if (nproc == 0) then
+      do n = 1, mm
+        do m = 1, mm
+          call unrotated(rotated, mm, m, n, me, nn)
+          lon(m,n) = spacing * (me - (mm + 1) / 2)
+          lat(m,n) = spacing * (nn - (mm + 1) / 2)
+          z(m,n) = -(4 + 16 * (0.6 * (me - 1) + 0.4 * (nn - 1)) / (mm - 1))
+          if (any(me == [13, 14]) .and. any(nn == [7, 8])) z(m,n) = 1 ! island
+          ! eastward jet and a northward current that varies along it
+          uc(m,n,1) = 0.2 + 0.8 * exp(-((nn - 9) / 4.)**2)
+          vc(m,n,1) = 0.4 * sin(twopi * (me - 1) / (mm - 1))
+        end do
+      end do
+      dir = rotation_dir(rotated)
+      call execute_command_line('mkdir -p ' // dir)
+      path = dir // '/umwm.gridtopo'
+      call nc_check(nf90_create(path, nf90_clobber, ncid), path)
+      call nc_check(nf90_def_dim(ncid, 'x', mm, dims(1)), path)
+      call nc_check(nf90_def_dim(ncid, 'y', mm, dims(2)), path)
+      call nc_check(nf90_def_var(ncid, 'lon', nf90_float, dims(1:2), varid), path)
+      call nc_check(nf90_def_var(ncid, 'lat', nf90_float, dims(1:2), varid), path)
+      call nc_check(nf90_def_var(ncid, 'z', nf90_float, dims(1:2), varid), path)
+      call nc_check(nf90_enddef(ncid), path)
+      call nc_check(nf90_inq_varid(ncid, 'lon', varid), path)
+      call nc_check(nf90_put_var(ncid, varid, lon), path)
+      call nc_check(nf90_inq_varid(ncid, 'lat', varid), path)
+      call nc_check(nf90_put_var(ncid, varid, lat), path)
+      call nc_check(nf90_inq_varid(ncid, 'z', varid), path)
+      call nc_check(nf90_put_var(ncid, varid, z), path)
+      call nc_check(nf90_close(ncid), path)
+      path = dir // '/umwmin.nc'
+      call nc_check(nf90_create(path, nf90_clobber, ncid), path)
+      call nc_check(nf90_def_dim(ncid, 'x', mm, dims(1)), path)
+      call nc_check(nf90_def_dim(ncid, 'y', mm, dims(2)), path)
+      call nc_check(nf90_def_dim(ncid, 'time', nf90_unlimited, dims(3)), path)
+      call nc_check(nf90_enddef(ncid), path)
+      call put_field(ncid, dims, 'uc', uc, path)
+      call put_field(ncid, dims, 'vc', vc, path)
+      call nc_check(nf90_close(ncid), path)
+    end if
+#ifdef MPI
+    call mpi_barrier(MPI_COMM_WORLD, ierr)
+#endif
+
+  end subroutine write_rotation_case
 
 
   function boundary(domain, with_swell) result(cells)

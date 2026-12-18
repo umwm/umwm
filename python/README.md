@@ -173,7 +173,11 @@ umwm.write_forcing_dataset("case1/input", winds, rename={"u10": "uw", "v10": "vw
 With `config.grid.gridfromfile` the longitudes and latitudes are read from
 `umwm.grid` (or `umwm.gridtopo`) of the input directory, and with
 `config.grid.topofromfile` the water depth from `umwm.gridtopo`;
-`write_grid(path, lon, lat, depth=None)` writes them.
+`write_grid(path, lon, lat, depth=None)` writes them. The wind and current
+components are eastward and northward on any grid, also one whose axes are
+rotated from east and north, such as the Lambert conformal grids of WRF,
+whose winds are along its grid axes and must be rotated first (see
+[Rotated Grids](../DOCS.md#rotated-grids)).
 
 `write_rankine_forcing` writes hourly files for an idealized, translating
 hurricane vortex, the test case of the model; see `python/examples/rankine.py`.

@@ -240,7 +240,9 @@ contains
     ! A grid from file at 40N whose x axis points 30 degrees north of east:
     ! east is 30 degrees clockwise from its x axis, and the geodesic
     ! curvature of the parallels, tan(lat)/R, is along its x and y axes
-    ! tan(lat)/R times the cosine and sine of -30 degrees.
+    ! tan(lat)/R times the cosine and sine of -30 degrees. A current to the
+    ! east is along the x axis and against the y axis, and a current to the
+    ! north along both.
     use netcdf
     use umwm_constants, only: dr, r_earth
     type(test_result) :: res
@@ -248,6 +250,7 @@ contains
     type(grid_type) :: grid
     real, parameter :: rotation = 30 * dr, lat0 = 40
     real :: lon(9,7), lat(9,7), x, y, curvature
+    real, allocatable :: east(:), north(:), u(:), v(:)
     integer :: ncid, xdim, ydim, lonid, latid, m, n, i, stat
     logical :: ok
 
@@ -283,6 +286,14 @@ contains
     ok = abs(grid % curv(5,4) + rotation) < 1e-3 .and. all(abs(grid % curv + rotation) < 0.03) &
          .and. abs(grid % kappa_x(i) / (curvature * cos(rotation)) - 1) < 1e-3 &
          .and. abs(grid % kappa_y(i) / (-curvature * sin(rotation)) - 1) < 1e-3
+
+    allocate(east(grid % imm), north(grid % imm), u(grid % imm), v(grid % imm))
+    east = 1
+    north = 0
+    call grid % to_grid_frame(east, north, u, v)
+    ok = ok .and. abs(u(i) - cos(rotation)) < 1e-3 .and. abs(v(i) + sin(rotation)) < 1e-3
+    call grid % to_grid_frame(north, east, u, v)
+    ok = ok .and. abs(u(i) - sin(rotation)) < 1e-3 .and. abs(v(i) - cos(rotation)) < 1e-3
 
     call grid % finalize()
 

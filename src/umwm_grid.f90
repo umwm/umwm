@@ -42,6 +42,7 @@ type :: grid_type
   integer, allocatable :: istart_all(:), iend_all(:), ilen_all(:)
   integer, allocatable :: iistart_all(:), iiend_all(:)
 
+  real, allocatable :: cos_curv(:), sin_curv(:) ! of the grid rotation, at all cells
   real, allocatable :: cth_curv(:,:), sth_curv(:,:) ! cell centers
   real, allocatable :: cth_e(:,:), cth_w(:,:), sth_n(:,:), sth_s(:,:) ! face normals
 
@@ -59,6 +60,7 @@ contains
   procedure :: initialize
   procedure :: initialize_direction_projection
   procedure :: advection_time_step
+  procedure :: to_grid_frame
   procedure :: print_diagnostics
   procedure :: finalize
   procedure :: remap_i2mn
@@ -198,6 +200,7 @@ subroutine allocate_remapped(self)
   allocate(self % iiw(self % imm), self % iie(self % imm), &
            self % iis(self % imm), self % iin(self % imm))
   allocate(self % mi(self % imm), self % ni(self % imm))
+  allocate(self % cos_curv(self % imm), self % sin_curv(self % imm))
 
   allocate(self % ar(self % istart:self % iend))
   allocate(self % d(self % imm), self % dx(self % imm), self % dy(self % imm))
@@ -713,6 +716,12 @@ subroutine remap(self, config)
     end do
   end do
 
+  ! the grid rotation at all cells, for the vectors (see to_grid_frame):
+  do i = 1, self % imm
+    self % cos_curv(i) = cos(self % curv(self % mi(i), self % ni(i)))
+    self % sin_curv(i) = sin(self % curv(self % mi(i), self % ni(i)))
+  end do
+
   ! neighboring point indices for advection and refraction:
   self % is = 0
   self % in = 0
@@ -1035,6 +1044,34 @@ pure real function advection_time_step(self, max_cg, dth) result(dt)
 end function advection_time_step
 
 
+subroutine to_grid_frame(self, u, v, u_grid, v_grid)
+  ! Projects the vectors of eastward and northward components u and v at
+  ! all cells onto the grid x and y axes, which the grid rotation turns from
+  ! east and north: the winds, the currents, and the directions of the
+  ! waves are relative to east, and the advection is along the grid axes.
+  ! They are the same on a lon-lat or Cartesian grid.
+  class(grid_type), intent(in) :: self
+  real, intent(in) :: u(self % imm), v(self % imm)
+  real, intent(out) :: u_grid(self % imm), v_grid(self % imm)
+  call rotate(self % imm, self % cos_curv, self % sin_curv, u, v, u_grid, v_grid)
+end subroutine to_grid_frame
+
+
+subroutine rotate(n, cos_angle, sin_angle, u, v, u_rotated, v_rotated)
+  ! Rotates the vectors (u, v) anti-clockwise by the angles of the given
+  ! cosines and sines; on the GPU in the GPU build.
+  integer, intent(in) :: n
+  real, intent(in) :: cos_angle(n), sin_angle(n), u(n), v(n)
+  real, intent(out) :: u_rotated(n), v_rotated(n)
+  integer :: i
+  !$acc parallel loop
+  do i = 1, n
+    u_rotated(i) = cos_angle(i) * u(i) - sin_angle(i) * v(i)
+    v_rotated(i) = sin_angle(i) * u(i) + cos_angle(i) * v(i)
+  end do
+end subroutine rotate
+
+
 pure function remap_i2mn(self, field_i) result(field_mn)
 ! Remaps an (i) indexed array to (m,n).
   class(grid_type), intent(in) :: self
@@ -1076,6 +1113,7 @@ subroutine finalize(self)
   if (allocated(self % iiw)) deallocate(self % iiw, self % iie, self % iis, self % iin)
   if (allocated(self % i_exchange_indices)) deallocate(self % i_exchange_indices)
   if (allocated(self % mi)) deallocate(self % mi, self % ni)
+  if (allocated(self % cos_curv)) deallocate(self % cos_curv, self % sin_curv)
   if (allocated(self % ii)) deallocate(self % ii)
   if (allocated(self % mask)) deallocate(self % mask)
   if (allocated(self % nproc_out)) deallocate(self % nproc_out)
