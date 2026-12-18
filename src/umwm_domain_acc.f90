@@ -106,9 +106,11 @@ contains
 
     ! Sin, Snl, and the diagnostic range of Sds are kept for output only, and
     ! the current velocity gradients are updated for varying currents or
-    ! first step.
+    ! first step. These type-bound calls pass only the domain: nvfortran 26.9
+    ! leaves out further arguments of a type-bound call in this submodule.
     store = self % first .or. self % sumt >= config % dtg
-    call self % update_currents(config % currents .or. self % first)
+    call self % project_currents()
+    if (config % currents .or. self % first) call self % update_current_gradients()
 
     ! check if currents are non-zero:
     if (.not. config % isglobal) then

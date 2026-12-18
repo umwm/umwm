@@ -144,7 +144,8 @@ module umwm_domain
     procedure, private :: wind_input
     procedure, private :: integrate_column
     procedure, private :: advect_column
-    procedure, private :: update_currents
+    procedure, private :: project_currents
+    procedure, private :: update_current_gradients
     procedure, private :: wind_stress
     procedure :: output_grid_nc
     procedure :: output_spectrum_nc
@@ -897,7 +898,8 @@ contains
     store = self % first .or. self % sumt >= config % dtg
     update_gradients = config % currents .or. self % first
 #endif
-    call self % update_currents(update_gradients)
+    call self % project_currents()
+    if (update_gradients) call self % update_current_gradients()
 
     ! check if currents are non-zero:
     if (.not. config % isglobal) then
@@ -1142,23 +1144,27 @@ contains
   end subroutine advect_column
 
 
-  subroutine update_currents(self, gradients)
+  subroutine project_currents(self)
     ! Projects the current of the forcing, of eastward and northward
-    ! components, onto the grid axes for the advection, and, if gradients
-    ! is .true., updates its gradient along them for the current-induced
-    ! refraction and frequency shift, over the sea neighbors of each cell.
+    ! components, onto the grid axes for the advection.
     class(domain_type), intent(inout) :: self
-    logical, intent(in) :: gradients
+    call self % grid % to_grid_frame(self % forcing % uc, self % forcing % vc, &
+                                     self % uc_grid, self % vc_grid)
+  end subroutine project_currents
+
+
+  subroutine update_current_gradients(self)
+    ! Updates the gradients of the current along the grid axes for the
+    ! current-induced refraction and frequency shift, over the sea neighbors
+    ! of each cell.
+    class(domain_type), intent(inout) :: self
     associate(grid => self % grid)
-    call grid % to_grid_frame(self % forcing % uc, self % forcing % vc, &
-                              self % uc_grid, self % vc_grid)
-    if (gradients) &
-      call current_gradients(grid % istart, grid % iend, grid % im, grid % imm, &
-                             self % uc_grid, self % vc_grid, grid % iie, grid % iiw, &
-                             grid % iin, grid % iis, grid % oneovdx, grid % oneovdy, &
-                             self % du_dx, self % du_dy, self % dv_dx, self % dv_dy)
+    call current_gradients(grid % istart, grid % iend, grid % im, grid % imm, &
+                           self % uc_grid, self % vc_grid, grid % iie, grid % iiw, &
+                           grid % iin, grid % iis, grid % oneovdx, grid % oneovdy, &
+                           self % du_dx, self % du_dy, self % dv_dx, self % dv_dy)
     end associate
-  end subroutine update_currents
+  end subroutine update_current_gradients
 
 
   subroutine current_gradients(i1, i2, im, imm, uc, vc, iie, iiw, iin, iis, oneovdx, oneovdy, &
