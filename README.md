@@ -351,6 +351,8 @@ package and the command-line tool.
 
 Papers about or using UMWM:
 
+* Daley, A. P. and S. S. Chen, 2026: Air-sea momentum exchange with explicit wind-wave-current coupling and effects on hurricane structure and impacts, *Earth Space Sci.*, **13**, e2026EA005012, doi:10.1029/2026EA005012. [Link](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2026EA005012)
+
 * Detelich, C. E., U. G. Schneck, A. G. Hayes, M. Curcic, R. V. Palermo, A. D. Ashton, J. T. Perron, J. M. Lora, and J. Steckloff, 2026: Modeling the seasonality of wind-driven hydrocarbon waves in Titan's polar lakes, *J. Geophys. Res. Planets*, **131**(5), e2026JE009693, doi:10.1029/2026JE009693. [Link](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2026JE009693)
 
 * Schneck, U. G., C. E. Detelich, M. Curcic, A. D. Ashton, A. G. Hayes, and J. T. Perron, 2026: Modeling wind-driven waves on other planets: Applications to Mars, Titan, and exoplanets, *J. Geophys. Res. Planets*, **131**(4), e2025JE009490, doi:10.1029/2025JE009490. [Link](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2025JE009490)
